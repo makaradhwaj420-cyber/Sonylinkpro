@@ -237,6 +237,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setZoomSpeed(speed: Int) {
+        viewModelScope.launch {
+            ptpClient.setZoomOperation(speed)
+        }
+    }
+
+    fun pulseZoom(speed: Int, durationMs: Long) {
+        viewModelScope.launch {
+            ptpClient.pulseZoom(speed, durationMs)
+        }
+    }
+
     fun clickPhoto() {
         if (_cameraSettings.value.isCapturing) return
         viewModelScope.launch {

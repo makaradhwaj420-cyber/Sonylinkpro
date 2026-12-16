@@ -10,6 +10,7 @@ import android.provider.Settings
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -70,14 +71,14 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             SonyLinkProTheme {
-                SonyLinkApp()
+                SonyLinkApp(onExitApp = { finish() })
             }
         }
     }
 }
 
 @Composable
-fun SonyLinkApp(vm: MainViewModel = viewModel()) {
+fun SonyLinkApp(vm: MainViewModel = viewModel(), onExitApp: () -> Unit = {}) {
     var selectedTab by remember { mutableIntStateOf(0) }
 
     val connectionState by vm.connectionState.collectAsState()
@@ -89,6 +90,11 @@ fun SonyLinkApp(vm: MainViewModel = viewModel()) {
     val isScanning by vm.isScanning.collectAsState()
     val statusBanner by vm.statusBanner.collectAsState()
     var pendingTabSwitch by remember { mutableStateOf<Int?>(null) }
+    var showExitDialog by remember { mutableStateOf(false) }
+
+    BackHandler {
+        showExitDialog = true
+    }
     val isVoiceListening by vm.voiceEngine.isListening.collectAsState()
     val lastHeard by vm.voiceEngine.lastHeard.collectAsState()
 
@@ -169,6 +175,8 @@ fun SonyLinkApp(vm: MainViewModel = viewModel()) {
                     onToggleGrid = { vm.toggleGrid() },
                     onStepProSetting = { lbl, prop, delta -> vm.stepProSetting(lbl, prop, delta) },
                     onTriggerProAction = { lbl, ctrl -> vm.triggerProAction(lbl, ctrl) },
+                    onZoomSpeed = { spd -> vm.setZoomSpeed(spd) },
+                    onPulseZoom = { spd, ms -> vm.pulseZoom(spd, ms) },
                     onToggleVoice = {
                         if (isVoiceListening) vm.voiceEngine.stopListening()
                         else vm.voiceEngine.startListening(continuous = true)
@@ -217,6 +225,32 @@ fun SonyLinkApp(vm: MainViewModel = viewModel()) {
             dismissButton = {
                 TextButton(onClick = { pendingTabSwitch = null }) {
                     Text("No, Keep Running")
+                }
+            }
+        )
+    }
+
+    if (showExitDialog) {
+        AlertDialog(
+            onDismissRequest = { showExitDialog = false },
+            title = { Text("Exit SonyLink Pro?") },
+            text = {
+                Text(
+                    "Kya aap SonyLink Pro band karna chahte hain? Camera Wi-Fi connection aur koi bhi active transfer band ho jayega."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showExitDialog = false
+                    vm.disconnect()
+                    onExitApp()
+                }) {
+                    Text("Yes, Exit")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showExitDialog = false }) {
+                    Text("No, Stay")
                 }
             }
         )

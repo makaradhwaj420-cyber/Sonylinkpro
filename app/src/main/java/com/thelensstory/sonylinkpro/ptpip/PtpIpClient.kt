@@ -128,6 +128,7 @@ class PtpIpClient {
         const val CTRL_MF_NEAR = 0xD2D7
         const val CTRL_MF_FAR = 0xD2D8
         const val CTRL_AWB_LOCK = 0xD2D9
+        const val CTRL_ZOOM_OPERATION = 0xD2DD
 
         // Sony ZV-E10 ExposureProgramMode (0x500E, UINT16)
         const val MODE_IAUTO = 0x8000
@@ -513,6 +514,56 @@ class PtpIpClient {
                 Result.success(Unit)
             } catch (e: Exception) {
                 Result.failure(Exception(e.message ?: e.javaClass.simpleName))
+            }
+        }
+    }
+
+    /**
+     * Sony ZV-E10 Power Zoom control (SDIO_ControlDevice 0xD2DD, INT8: -7..-1 Wide, 0 Stop, +1..+7 Tele).
+     */
+    suspend fun setZoomOperation(speed: Int): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!isConnected || activeMode != CameraMode.REMOTE_SHOOT) {
+            return@withContext Result.failure(Exception("Not in Live Control mode"))
+        }
+        ioMutex.withLock {
+            try {
+                val clamped = speed.coerceIn(-7, 7).toByte()
+                sendCommandWithData(
+                    OP_SONY_CONTROL_DEVICE,
+                    intArrayOf(CTRL_ZOOM_OPERATION),
+                    byteArrayOf(clamped)
+                )
+                Result.success(Unit)
+            } catch (e: Exception) {
+                Result.failure(Exception(e.message ?: e.javaClass.simpleName))
+            }
+        }
+    }
+
+    suspend fun pulseZoom(speed: Int, durationMs: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!isConnected || activeMode != CameraMode.REMOTE_SHOOT) {
+            return@withContext Result.failure(Exception("Not in Live Control mode"))
+        }
+        ioMutex.withLock {
+            try {
+                val clamped = speed.coerceIn(-7, 7).toByte()
+                sendCommandWithData(
+                    OP_SONY_CONTROL_DEVICE,
+                    intArrayOf(CTRL_ZOOM_OPERATION),
+                    byteArrayOf(clamped)
+                )
+                Thread.sleep(durationMs.coerceIn(80L, 2200L))
+                Result.success(Unit)
+            } catch (e: Exception) {
+                Result.failure(Exception(e.message ?: e.javaClass.simpleName))
+            } finally {
+                runCatching {
+                    sendCommandWithData(
+                        OP_SONY_CONTROL_DEVICE,
+                        intArrayOf(CTRL_ZOOM_OPERATION),
+                        byteArrayOf(0)
+                    )
+                }
             }
         }
     }
