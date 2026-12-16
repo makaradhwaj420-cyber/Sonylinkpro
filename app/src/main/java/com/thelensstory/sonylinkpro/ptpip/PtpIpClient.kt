@@ -330,7 +330,7 @@ class PtpIpClient {
                     runCatching { sendCommand(OP_GET_OBJECT_INFO, intArrayOf(HANDLE_LIVE_VIEW)) }
                 }
                 var resp = sendCommand(OP_GET_OBJECT, intArrayOf(HANDLE_LIVE_VIEW))
-                if (resp.responseCode != RESP_OK || resp.data == null || resp.data.isEmpty()) {
+                if (resp.responseCode != RESP_OK || resp.data.isNullOrEmpty()) {
                     liveViewPrimed = false
                     runCatching { sendCommand(OP_GET_OBJECT_INFO, intArrayOf(HANDLE_LIVE_VIEW)) }
                     resp = sendCommand(OP_GET_OBJECT, intArrayOf(HANDLE_LIVE_VIEW))
