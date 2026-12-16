@@ -54,6 +54,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // Dedicated background scope so Android Activity pause/recreate never cancels active downloads
     private val bgTransferScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val thumbRequested = HashSet<Int>()
+    private val thumbCache = java.util.concurrent.ConcurrentHashMap<Int, Bitmap>()
 
     fun connectDirectPtp(ip: String = "192.168.122.1", mode: CameraMode = CameraMode.REMOTE_SHOOT) {
         viewModelScope.launch {
@@ -339,14 +340,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun loadFilesInternal() {
         liveViewJob?.cancel()
         thumbRequested.clear()
-        _statusBanner.value = "Scanning all SD card photos & videos (unlimited)..."
-        val res = ptpClient.listCameraFiles(maxFiles = Int.MAX_VALUE) { foundCount ->
-            _statusBanner.value = "Scanning SD card... $foundCount files found"
-        }
+        thumbCache.clear()
+        _files.value = emptyList()
+        _statusBanner.value = "Live loading SD card photos & videos..."
+        val res = ptpClient.listCameraFiles(
+            maxFiles = Int.MAX_VALUE,
+            onScanProgress = { foundCount ->
+                _statusBanner.value = "Live loading... $foundCount files found"
+            },
+            onBatchLoaded = { batch ->
+                val merged = batch.map { f ->
+                    val cached = thumbCache[f.objectHandle]
+                    if (cached != null) f.copy(thumbnail = cached) else f
+                }
+                _files.value = merged
+            }
+        )
         res.fold(
             onSuccess = { list ->
-                _files.value = list
-                _statusBanner.value = "${list.size} files loaded from SD card!"
+                val merged = list.map { f ->
+                    val cached = thumbCache[f.objectHandle]
+                    if (cached != null) f.copy(thumbnail = cached) else f
+                }
+                _files.value = merged
+                _statusBanner.value = "${merged.size} files loaded from SD card!"
             },
             onFailure = { e ->
                 _statusBanner.value = e.message ?: "SD card scan failed"
@@ -355,13 +372,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun requestThumbnail(handle: Int) {
+        if (_transferProgress.value.isTransferring) return
+        if (thumbCache.containsKey(handle)) return
         if (!thumbRequested.add(handle)) return
         viewModelScope.launch {
             val bmp = ptpClient.fetchThumbnail(handle)
             if (bmp != null) {
+                thumbCache[handle] = bmp
                 _files.value = _files.value.map {
                     if (it.objectHandle == handle) it.copy(thumbnail = bmp) else it
                 }
+            } else {
+                thumbRequested.remove(handle)
             }
         }
     }
@@ -370,6 +392,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val current = _selectedHandles.value.toMutableSet()
         if (current.contains(handle)) current.remove(handle) else current.add(handle)
         _selectedHandles.value = current
+    }
+
+    fun setFileSelected(handle: Int, selected: Boolean) {
+        val current = _selectedHandles.value
+        val already = current.contains(handle)
+        if (selected && !already) {
+            _selectedHandles.value = current + handle
+        } else if (!selected && already) {
+            _selectedHandles.value = current - handle
+        }
     }
 
     fun selectAllInCategory(category: FileCategory) {
@@ -407,7 +439,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         file.fileName,
                         0
                     )
-                    val saveRes = mediaSaver.saveCameraFileStream(file.fileName, file.category) { outStream ->
+                    var saveRes = mediaSaver.saveCameraFileStream(file.fileName, file.category) { outStream ->
                         ptpClient.downloadFileToStream(file.objectHandle, outStream) { prog ->
                             _transferProgress.value = _transferProgress.value.copy(currentFileProgress = prog)
                             val now = System.currentTimeMillis()
@@ -420,6 +452,45 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     file.fileName,
                                     pct
                                 )
+                            }
+                        }
+                    }
+                    // Auto-reconnect & retry ONCE on Broken pipe / EOFException / Socket drop!
+                    if (saveRes.isFailure) {
+                        val errText = saveRes.exceptionOrNull()?.message ?: ""
+                        val isSocketDrop = errText.contains("Broken pipe", ignoreCase = true) ||
+                            errText.contains("EOF", ignoreCase = true) ||
+                            errText.contains("Socket", ignoreCase = true) ||
+                            errText.contains("reset", ignoreCase = true) ||
+                            errText.contains("closed", ignoreCase = true) ||
+                            errText.contains("disconnected", ignoreCase = true) ||
+                            errText.contains("timed out", ignoreCase = true)
+                        if (isSocketDrop) {
+                            TransferKeepAliveService.startOrUpdate(
+                                getApplication(),
+                                "Reconnecting camera Wi-Fi...",
+                                file.fileName,
+                                0
+                            )
+                            val recon = ptpClient.connect(ptpClient.connectedIp, CameraMode.FILE_TRANSFER)
+                            if (recon.isSuccess) {
+                                delay(250)
+                                saveRes = mediaSaver.saveCameraFileStream(file.fileName, file.category) { outStream ->
+                                    ptpClient.downloadFileToStream(file.objectHandle, outStream) { prog ->
+                                        _transferProgress.value = _transferProgress.value.copy(currentFileProgress = prog)
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastNotifMs >= 450L || prog >= 0.99f) {
+                                            lastNotifMs = now
+                                            val pct = (prog * 100f).toInt().coerceIn(0, 100)
+                                            TransferKeepAliveService.startOrUpdate(
+                                                getApplication(),
+                                                "Downloading (${idx + 1}/${selected.size}) — $pct%",
+                                                file.fileName,
+                                                pct
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

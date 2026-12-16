@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -36,6 +37,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Keep screen awake while SonyLink Pro is open so transfers & Live View never drop
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         val perms = mutableListOf(
             Manifest.permission.ACCESS_FINE_LOCATION,
@@ -166,6 +169,7 @@ fun SonyLinkApp(vm: MainViewModel = viewModel()) {
                     onRefresh = { vm.loadFiles() },
                     onAutoImportClick = { vm.autoSwitchToFileTransferAndScan() },
                     onToggleSelect = { vm.toggleSelectFile(it) },
+                    onSetSelected = { h, sel -> vm.setFileSelected(h, sel) },
                     onSelectAll = { vm.selectAllInCategory(it) },
                     onClearSelection = { vm.clearSelection() },
                     onDownloadSelected = { vm.downloadSelectedFiles() },

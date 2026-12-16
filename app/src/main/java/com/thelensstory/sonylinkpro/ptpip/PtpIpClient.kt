@@ -175,9 +175,10 @@ class PtpIpClient {
                 cSocket.soTimeout = 15000
                 cSocket.tcpNoDelay = true
                 cSocket.keepAlive = true
-                cSocket.receiveBufferSize = 262144
+                cSocket.receiveBufferSize = 524288
+                cSocket.sendBufferSize = 262144
                 cmdSocket = cSocket
-                cmdIn = DataInputStream(BufferedInputStream(cSocket.getInputStream()))
+                cmdIn = DataInputStream(BufferedInputStream(cSocket.getInputStream(), 262144))
                 cmdOut = cSocket.getOutputStream()
 
                 val guid = UUID.randomUUID()
@@ -517,10 +518,19 @@ class PtpIpClient {
 
     suspend fun fetchThumbnail(objectHandle: Int): Bitmap? = withContext(Dispatchers.IO) {
         if (!isConnected || activeMode != CameraMode.FILE_TRANSFER) return@withContext null
-        ioMutex.withLock {
+        val thumbBytes: ByteArray? = ioMutex.withLock {
             runCatching {
-                val tResp = sendCommand(OP_GET_THUMB, intArrayOf(objectHandle))
-                tResp.data?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                sendCommand(OP_GET_THUMB, intArrayOf(objectHandle)).data
+            }.getOrNull()
+        }
+        val bytes = thumbBytes ?: return@withContext null
+        withContext(Dispatchers.Default) {
+            runCatching {
+                val opts = BitmapFactory.Options().apply {
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                    inScaled = false
+                }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
             }.getOrNull()
         }
     }
@@ -800,7 +810,8 @@ class PtpIpClient {
      */
     suspend fun listCameraFiles(
         maxFiles: Int = Int.MAX_VALUE,
-        onScanProgress: (Int) -> Unit = {}
+        onScanProgress: (Int) -> Unit = {},
+        onBatchLoaded: (List<CameraFile>) -> Unit = {}
     ): Result<List<CameraFile>> =
         withContext(Dispatchers.IO) {
             if (!isConnected) return@withContext Result.failure(Exception("Camera connected nahi hai"))
@@ -870,14 +881,11 @@ class PtpIpClient {
                             if (parsed.objectFormat == 0x3001) {
                                 if (collectFolders) folderQueue.addLast(handle)
                             } else if (parsed.category != FileCategory.ALL) {
-                                val thumb = if (result.size < 80) {
-                                    runCatching {
-                                        val tResp = sendCommand(OP_GET_THUMB, intArrayOf(handle))
-                                        tResp.data?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
-                                    }.getOrNull()
-                                } else null
-                                result.add(parsed.copy(thumbnail = thumb))
-                                if (result.size % 50 == 0) onScanProgress(result.size)
+                                result.add(parsed)
+                                if (result.size % 12 == 0) {
+                                    onBatchLoaded(ArrayList(result))
+                                    onScanProgress(result.size)
+                                }
                             }
                         }
                     }
@@ -900,6 +908,7 @@ class PtpIpClient {
                         }
                     }
 
+                    onBatchLoaded(ArrayList(result))
                     Result.success(result)
                 } catch (e: Exception) {
                     val reason = e.message ?: e.javaClass.simpleName
@@ -1080,7 +1089,7 @@ class PtpIpClient {
         onProgress: ((Float) -> Unit)?
     ): Long {
         val input = cmdIn ?: throw IllegalStateException("Socket closed")
-        val chunkBuf = ByteArray(65536)
+        val chunkBuf = ByteArray(131072)
         var totalExpected = 0L
         var bytesWritten = 0L
         var lastProgressMs = 0L
