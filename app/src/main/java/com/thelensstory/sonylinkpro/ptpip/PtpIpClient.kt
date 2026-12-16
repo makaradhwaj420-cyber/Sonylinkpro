@@ -544,19 +544,29 @@ class PtpIpClient {
         if (!isConnected || activeMode != CameraMode.REMOTE_SHOOT) {
             return@withContext Result.failure(Exception("Not in Live Control mode"))
         }
-        ioMutex.withLock {
-            try {
-                val clamped = speed.coerceIn(-7, 7).toByte()
-                sendCommandWithData(
-                    OP_SONY_CONTROL_DEVICE,
-                    intArrayOf(CTRL_ZOOM_OPERATION),
-                    byteArrayOf(clamped)
-                )
-                Thread.sleep(durationMs.coerceIn(80L, 2200L))
-                Result.success(Unit)
-            } catch (e: Exception) {
-                Result.failure(Exception(e.message ?: e.javaClass.simpleName))
-            } finally {
+        val clamped = speed.coerceIn(-7, 7).toByte()
+        val totalMs = durationMs.coerceIn(120L, 2600L)
+        try {
+            // Re-send zoom command every 180 ms without holding ioMutex during sleep,
+            // so Live View stays smooth AND Sony PZ lens motor stays smoothly engaged!
+            var elapsed = 0L
+            while (elapsed < totalMs) {
+                ioMutex.withLock {
+                    sendCommandWithData(
+                        OP_SONY_CONTROL_DEVICE,
+                        intArrayOf(CTRL_ZOOM_OPERATION),
+                        byteArrayOf(clamped)
+                    )
+                }
+                val slice = minOf(180L, totalMs - elapsed)
+                kotlinx.coroutines.delay(slice)
+                elapsed += slice
+            }
+            Result.success(Unit)
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: e.javaClass.simpleName))
+        } finally {
+            ioMutex.withLock {
                 runCatching {
                     sendCommandWithData(
                         OP_SONY_CONTROL_DEVICE,

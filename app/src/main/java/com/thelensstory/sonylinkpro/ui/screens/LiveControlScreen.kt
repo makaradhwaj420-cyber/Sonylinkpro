@@ -6,6 +6,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -30,6 +31,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -38,9 +42,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.thelensstory.sonylinkpro.model.CameraSettings
 import com.thelensstory.sonylinkpro.ptpip.PtpIpClient
+import com.thelensstory.sonylinkpro.ui.MechanicalTickSound
 import com.thelensstory.sonylinkpro.ui.theme.CardDark
 import com.thelensstory.sonylinkpro.ui.theme.RecRed
 import com.thelensstory.sonylinkpro.ui.theme.SonyOrange
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private data class FnTileItem(
@@ -107,6 +113,10 @@ fun LiveControlScreen(
     var activeMenuSlideId by remember { mutableStateOf<Int?>(null) }
     var showModePicker by remember { mutableStateOf(false) }
     var showButtonGuide by remember { mutableStateOf(false) }
+    val tickSound = remember { MechanicalTickSound() }
+    DisposableEffect(Unit) {
+        onDispose { tickSound.release() }
+    }
 
     val customOptions = remember {
         listOf(
@@ -200,16 +210,17 @@ fun LiveControlScreen(
     }
 
     fun selectZoomPreset(targetPreset: Int) {
+        tickSound.playTick()
         if (targetPreset == 1) {
             currentZoomPreset = 1
-            onPulseZoom(-5, 1400L)
+            onPulseZoom(-7, 2000L)
         } else {
             val diff = targetPreset - currentZoomPreset
             currentZoomPreset = targetPreset
-            if (diff > 0) {
-                onPulseZoom(4, (diff * 450L).coerceAtMost(1800L))
-            } else if (diff < 0) {
-                onPulseZoom(-4, (-diff * 450L).coerceAtMost(1800L))
+            when {
+                diff > 0 -> onPulseZoom(6, (diff * 620L).coerceAtMost(2200L))
+                diff < 0 -> onPulseZoom(-6, (-diff * 620L).coerceAtMost(2200L))
+                else -> onPulseZoom(5, 320L)
             }
         }
     }
@@ -407,6 +418,7 @@ fun LiveControlScreen(
                         SonyTouchSlideBar(
                             label = activeTile.fullTitle,
                             currentValue = activeTile.value,
+                            tickSound = tickSound,
                             onStep = { delta -> stepFnTile(activeTile.id, delta) }
                         )
                     }
@@ -471,9 +483,17 @@ fun LiveControlScreen(
                     2 -> settings.exposureComp
                     else -> "ISO ${settings.iso}"
                 }
+                val scaleLabels = when (panel) {
+                    0 -> listOf("1/4000", "1/2000", "1/1000", "1/500", "1/250", "1/160", "1/125", "1/100", "1/60", "1/50", "1/30", "1/15", "1/8", "1/4", "1s")
+                    1 -> listOf("f/1.4", "f/1.8", "f/2.0", "f/2.8", "f/3.5", "f/4.0", "f/5.6", "f/8.0", "f/11", "f/16", "f/22")
+                    2 -> listOf("-3.0", "-2.0", "-1.3", "-1.0", "-0.7", "-0.3", "0.0", "+0.3", "+0.7", "+1.0", "+1.3", "+2.0", "+3.0")
+                    else -> listOf("AUTO", "100", "200", "400", "800", "1600", "3200", "6400", "12800", "25600")
+                }
                 SonyTouchSlideBar(
                     label = slideLabel,
                     currentValue = slideValue,
+                    scaleLabels = scaleLabels,
+                    tickSound = tickSound,
                     onClose = { activeSliderPanel = null },
                     onStep = { delta ->
                         when (panel) {
@@ -718,6 +738,7 @@ fun LiveControlScreen(
                                 SonyTouchSlideBar(
                                     label = item.title,
                                     currentValue = item.value,
+                                    tickSound = tickSound,
                                     onStep = { delta -> onStepProSetting(item.title, item.propCode, delta) }
                                 )
                             }
@@ -860,21 +881,36 @@ fun LiveControlScreen(
 private fun SonyTouchSlideBar(
     label: String,
     currentValue: String,
+    scaleLabels: List<String> = emptyList(),
+    tickSound: MechanicalTickSound? = null,
     onStep: (Int) -> Unit,
     onClose: (() -> Unit)? = null
 ) {
-    var sliderPos by remember(label) { mutableFloatStateOf(0f) }
-    var lastNotch by remember(label) { mutableIntStateOf(0) }
+    val haptic = LocalHapticFeedback.current
+    var visualShiftPx by remember(label) { mutableFloatStateOf(0f) }
+    var dragAccumPx by remember(label) { mutableFloatStateOf(0f) }
     var lastStepTimeMs by remember(label) { mutableLongStateOf(0L) }
+    var virtualIndexOffset by remember(label) { mutableIntStateOf(0) }
+
+    // Find closest index in scaleLabels to show live neighboring numbers (e.g. 1/100 | 1/125 | 1/160)
+    val cleanVal = currentValue.replace("ISO ", "").replace(" EV", "").trim()
+    val matchedIdx = remember(cleanVal, scaleLabels) {
+        if (scaleLabels.isEmpty()) -1
+        else scaleLabels.indexOfFirst { it.equals(cleanVal, ignoreCase = true) || cleanVal.contains(it, ignoreCase = true) }
+    }
+    val centerIdx = if (scaleLabels.isNotEmpty()) {
+        val baseIdx = if (matchedIdx >= 0) matchedIdx else (scaleLabels.size / 2)
+        ((baseIdx + virtualIndexOffset) % scaleLabels.size + scaleLabels.size) % scaleLabels.size
+    } else -1
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF151923))
-            .border(1.dp, Color(0xFF2B3242), RoundedCornerShape(10.dp))
+            .background(Color(0xFF12151E))
+            .border(1.dp, SonyOrange, RoundedCornerShape(10.dp))
             .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -882,7 +918,15 @@ private fun SonyTouchSlideBar(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(label, color = Color(0xFF9CA3AF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Text(currentValue, color = SonyYellow, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(5.dp))
+                    .background(Color(0xFF28190E))
+                    .border(1.dp, SonyOrange, RoundedCornerShape(5.dp))
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
+            ) {
+                Text(currentValue, color = SonyYellow, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+            }
             if (onClose != null) {
                 IconButton(onClick = onClose, modifier = Modifier.size(22.dp)) {
                     Icon(Icons.Default.Close, contentDescription = "Close", tint = Color(0xFF9CA3AF), modifier = Modifier.size(14.dp))
@@ -891,31 +935,108 @@ private fun SonyTouchSlideBar(
                 Text("◀ Slide ▶", color = SonyOrange, fontSize = 9.sp, fontWeight = FontWeight.Bold)
             }
         }
-        Slider(
-            value = sliderPos,
-            onValueChange = { newVal ->
-                sliderPos = newVal
-                val notch = newVal.roundToInt()
-                val diff = notch - lastNotch
-                val now = System.currentTimeMillis()
-                if (diff != 0 && now - lastStepTimeMs >= 110L) {
-                    lastStepTimeMs = now
-                    lastNotch = notch
-                    onStep(if (diff > 0) 1 else -1)
+
+        // LIVE MECHANICAL NUMBER RULER WHEEL (drag left/right -> numbers slide + tik-tik-tik gear click!)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(44.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFF0A0C10))
+                .pointerInput(label) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = {
+                            dragAccumPx = 0f
+                            virtualIndexOffset = 0
+                        },
+                        onDragCancel = {
+                            dragAccumPx = 0f
+                            virtualIndexOffset = 0
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            visualShiftPx = (visualShiftPx + dragAmount) % 36f
+                            dragAccumPx += dragAmount
+                            val notchPx = 32f
+                            if (abs(dragAccumPx) >= notchPx) {
+                                val delta = if (dragAccumPx > 0f) -1 else 1
+                                dragAccumPx -= if (dragAccumPx > 0f) notchPx else -notchPx
+                                // Instant mechanical gear "tik-tik-tik" sound + haptic feedback!
+                                tickSound?.playTick()
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                virtualIndexOffset += delta
+                                val now = System.currentTimeMillis()
+                                if (now - lastStepTimeMs >= 95L) {
+                                    lastStepTimeMs = now
+                                    onStep(delta)
+                                }
+                            }
+                        }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            // Precision scrolling ruler ticks + glowing orange center needle
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val stepPx = 12f
+                val midX = size.width / 2f
+                var x = (visualShiftPx % stepPx)
+                var tickIdx = 0
+                while (x < size.width) {
+                    val isMajor = tickIdx % 3 == 0
+                    val topY = if (isMajor) size.height * 0.52f else size.height * 0.66f
+                    drawLine(
+                        color = if (isMajor) Color(0x99FFFFFF) else Color(0x44FFFFFF),
+                        start = Offset(x, topY),
+                        end = Offset(x, size.height - 3f),
+                        strokeWidth = if (isMajor) 2f else 1.2f
+                    )
+                    x += stepPx
+                    tickIdx++
                 }
-            },
-            onValueChangeFinished = {
-                sliderPos = 0f
-                lastNotch = 0
-            },
-            valueRange = -5f..5f,
-            colors = SliderDefaults.colors(
-                thumbColor = SonyOrange,
-                activeTrackColor = SonyOrange,
-                inactiveTrackColor = Color(0xFF2D3548)
-            ),
-            modifier = Modifier.fillMaxWidth().height(30.dp)
-        )
+                // Center Sony Orange Needle
+                drawLine(
+                    color = SonyOrange,
+                    start = Offset(midX, 0f),
+                    end = Offset(midX, size.height),
+                    strokeWidth = 3f
+                )
+            }
+
+            // Live visible numbers along the top half of the ruler
+            if (scaleLabels.isNotEmpty() && centerIdx >= 0) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .padding(top = 3.dp, start = 6.dp, end = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    for (offset in -2..2) {
+                        val idx = ((centerIdx + offset) % scaleLabels.size + scaleLabels.size) % scaleLabels.size
+                        val isCenter = offset == 0
+                        Text(
+                            text = if (isCenter && matchedIdx >= 0) cleanVal else scaleLabels[idx],
+                            color = if (isCenter) SonyOrange else Color(0xFF9CA3AF),
+                            fontSize = if (isCenter) 11.sp else 9.sp,
+                            fontWeight = if (isCenter) FontWeight.ExtraBold else FontWeight.Medium,
+                            maxLines = 1,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            } else {
+                Text(
+                    text = "◀  $currentValue  ▶",
+                    color = Color(0xFFE5E7EB),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 3.dp)
+                )
+            }
+        }
     }
 }
 
