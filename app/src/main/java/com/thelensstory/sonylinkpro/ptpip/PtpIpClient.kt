@@ -322,8 +322,8 @@ class PtpIpClient {
         }
         // Step 1: Fetch raw JPEG bytes while holding ioMutex as briefly as possible.
         // Skip redundant GetObjectInfo after first primed frame -> cuts round-trips in half!
-        val rawBytes: ByteArray?
-        val errMsg: String?
+        var rawBytes: ByteArray? = null
+        var errMsg: String? = null
         ioMutex.withLock {
             try {
                 if (!liveViewPrimed) {
@@ -350,16 +350,17 @@ class PtpIpClient {
             }
         }
 
-        if (rawBytes == null) {
+        val frameBytes = rawBytes ?: return@withContext LiveViewResult(null, errMsg ?: "Empty LV frame")
+        if (false) {
             return@withContext LiveViewResult(null, errMsg ?: "Empty LV frame")
         }
 
         // Step 2: Decode JPEG OFF the socket mutex on Dispatchers.Default using fast RGB_565!
         withContext(Dispatchers.Default) {
-            val soiIndex = findJpegStart(rawBytes)
+            val soiIndex = findJpegStart(frameBytes)
             if (soiIndex >= 0) {
                 val bmp = BitmapFactory.decodeByteArray(
-                    rawBytes, soiIndex, rawBytes.size - soiIndex, fastDecodeOptions
+                    frameBytes, soiIndex, frameBytes.size - soiIndex, fastDecodeOptions
                 )
                 if (bmp != null) {
                     LiveViewResult(bmp, "LIVE ${bmp.width}x${bmp.height}")
@@ -367,7 +368,7 @@ class PtpIpClient {
                     LiveViewResult(null, "JPEG decode failed")
                 }
             } else {
-                LiveViewResult(null, "No JPEG SOI in ${rawBytes.size}B")
+                LiveViewResult(null, "No JPEG SOI in ${frameBytes.size}B")
             }
         }
     }
