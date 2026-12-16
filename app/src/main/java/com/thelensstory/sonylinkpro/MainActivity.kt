@@ -1,11 +1,12 @@
 package com.thelensstory.sonylinkpro
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -54,7 +55,7 @@ class MainActivity : ComponentActivity() {
         // Request Android Unrestricted Background / Ignore Battery Optimization (crucial for Vivo/Funtouch OS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             runCatching {
-                val pm = getSystemService(POWER_SERVICE) as PowerManager
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
                 if (!pm.isIgnoringBatteryOptimizations(packageName)) {
                     val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
                         data = Uri.parse("package:$packageName")

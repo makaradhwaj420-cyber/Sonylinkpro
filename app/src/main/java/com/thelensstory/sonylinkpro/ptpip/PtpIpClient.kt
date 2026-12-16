@@ -153,11 +153,6 @@ class PtpIpClient {
     private val propCurrentVals = HashMap<Int, Long>()
     private val propEnumLists = HashMap<Int, List<Long>>()
     private var liveViewPrimed = false
-    private val fastDecodeOptions = BitmapFactory.Options().apply {
-        inPreferredConfig = Bitmap.Config.RGB_565
-        inDither = false
-        inScaled = false
-    }
 
     var isConnected: Boolean = false
         private set
@@ -321,46 +316,45 @@ class PtpIpClient {
             return@withContext LiveViewResult(null, "Not in Live Control mode")
         }
         // Step 1: Fetch raw JPEG bytes while holding ioMutex as briefly as possible.
-        // Skip redundant GetObjectInfo after first primed frame -> cuts round-trips in half!
-        var rawBytes: ByteArray? = null
-        var errMsg: String? = null
-        ioMutex.withLock {
+        // Skip redundant GetObjectInfo after first primed frame -> cuts Wi-Fi round-trips in half!
+        val fetchPair: Pair<ByteArray?, String?> = ioMutex.withLock {
             try {
                 if (!liveViewPrimed) {
                     runCatching { sendCommand(OP_GET_OBJECT_INFO, intArrayOf(HANDLE_LIVE_VIEW)) }
                 }
                 var resp = sendCommand(OP_GET_OBJECT, intArrayOf(HANDLE_LIVE_VIEW))
-                if (resp.responseCode != RESP_OK || resp.data.isNullOrEmpty()) {
+                val firstBytes = resp.data
+                if (resp.responseCode != RESP_OK || firstBytes == null || firstBytes.isEmpty()) {
                     liveViewPrimed = false
                     runCatching { sendCommand(OP_GET_OBJECT_INFO, intArrayOf(HANDLE_LIVE_VIEW)) }
                     resp = sendCommand(OP_GET_OBJECT, intArrayOf(HANDLE_LIVE_VIEW))
                 }
                 val bytes = resp.data
                 if (resp.responseCode != RESP_OK || bytes == null || bytes.isEmpty()) {
-                    rawBytes = null
-                    errMsg = "LV resp 0x${resp.responseCode.toString(16)} (${bytes?.size ?: 0} B)"
+                    Pair(null, "LV resp 0x${resp.responseCode.toString(16)} (${bytes?.size ?: 0} B)")
                 } else {
                     liveViewPrimed = true
-                    rawBytes = bytes
-                    errMsg = null
+                    Pair(bytes, null)
                 }
             } catch (e: Exception) {
                 liveViewPrimed = false
-                return@withContext LiveViewResult(null, "LV err: ${e.message ?: e.javaClass.simpleName}")
+                Pair(null, "LV err: ${e.message ?: e.javaClass.simpleName}")
             }
         }
 
-        val frameBytes = rawBytes ?: return@withContext LiveViewResult(null, errMsg ?: "Empty LV frame")
-        if (false) {
-            return@withContext LiveViewResult(null, errMsg ?: "Empty LV frame")
-        }
+        val frameBytes = fetchPair.first
+            ?: return@withContext LiveViewResult(null, fetchPair.second ?: "Empty LV frame")
 
         // Step 2: Decode JPEG OFF the socket mutex on Dispatchers.Default using fast RGB_565!
         withContext(Dispatchers.Default) {
             val soiIndex = findJpegStart(frameBytes)
             if (soiIndex >= 0) {
+                val opts = BitmapFactory.Options().apply {
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                    inScaled = false
+                }
                 val bmp = BitmapFactory.decodeByteArray(
-                    frameBytes, soiIndex, frameBytes.size - soiIndex, fastDecodeOptions
+                    frameBytes, soiIndex, frameBytes.size - soiIndex, opts
                 )
                 if (bmp != null) {
                     LiveViewResult(bmp, "LIVE ${bmp.width}x${bmp.height}")
