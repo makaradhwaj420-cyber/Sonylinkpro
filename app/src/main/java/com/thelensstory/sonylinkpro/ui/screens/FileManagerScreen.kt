@@ -105,7 +105,7 @@ fun FileManagerScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 if (activeAlbum != null) {
                     IconButton(onClick = { openAlbum = null }, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.Default.ArrowBack, contentDescription = "Back to Albums", tint = Color.White)
@@ -149,7 +149,9 @@ fun FileManagerScreen(
                             text = if (selectedHandles.isEmpty()) "Select All" else "Clear",
                             color = SonyOrange,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }

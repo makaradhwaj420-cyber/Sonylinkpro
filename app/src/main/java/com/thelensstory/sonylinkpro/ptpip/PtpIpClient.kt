@@ -153,6 +153,7 @@ class PtpIpClient {
     private val propCurrentVals = HashMap<Int, Long>()
     private val propEnumLists = HashMap<Int, List<Long>>()
     private var liveViewPrimed = false
+    @Volatile var cancelScanRequested: Boolean = false
 
     var isConnected: Boolean = false
         private set
@@ -817,6 +818,7 @@ class PtpIpClient {
             if (!isConnected) return@withContext Result.failure(Exception("Camera connected nahi hai"))
             ioMutex.withLock {
                 try {
+                    cancelScanRequested = false
                     // Ensure Contents Transfer "phone selects" mode (0x9212 [2, 1, 0]) is active
                     runCatching {
                         sendCommand(OP_SONY_SDIO_SET_CONTENTS_TRANSFER_MODE, intArrayOf(2, 1, 0))
@@ -873,7 +875,7 @@ class PtpIpClient {
 
                     fun inspectHandles(batch: List<Int>, collectFolders: Boolean) {
                         for (handle in batch) {
-                            if (result.size >= maxFiles) break
+                            if (cancelScanRequested || result.size >= maxFiles) break
                             if (!visitedHandles.add(handle)) continue
                             val infoResp = runCatching { sendCommand(OP_GET_OBJECT_INFO, intArrayOf(handle)) }.getOrNull()
                             val infoBytes = infoResp?.data ?: continue
@@ -894,7 +896,7 @@ class PtpIpClient {
 
                     // If top-level returned only folders (e.g. DCIM / PRIVATE / M4ROOT), walk them
                     var foldersWalked = 0
-                    while (result.size < maxFiles && folderQueue.isNotEmpty() && foldersWalked < 200) {
+                    while (!cancelScanRequested && result.size < maxFiles && folderQueue.isNotEmpty() && foldersWalked < 200) {
                         val folderHandle = folderQueue.removeFirst()
                         foldersWalked++
                         val subResp = runCatching {
@@ -946,12 +948,30 @@ class PtpIpClient {
             val prevTimeout = runCatching { sock?.soTimeout ?: 15000 }.getOrDefault(15000)
             try {
                 runCatching { sock?.soTimeout = 60000 }
-                val totalBytes = sendCommandToStream(
-                    OP_GET_OBJECT,
-                    intArrayOf(objectHandle),
-                    outputStream,
-                    onProgress
-                )
+                val totalBytes = try {
+                    sendCommandToStream(
+                        OP_GET_OBJECT,
+                        intArrayOf(objectHandle),
+                        outputStream,
+                        onProgress
+                    )
+                } catch (firstErr: Throwable) {
+                    val msg = firstErr.message ?: ""
+                    if (msg.contains("0x200f", ignoreCase = true)) {
+                        // Sony PTP 0x200F (Access_Denied): re-arm Contents Transfer mode + prime handle with GetObjectInfo
+                        runCatching { sendCommand(OP_SONY_SDIO_SET_CONTENTS_TRANSFER_MODE, intArrayOf(2, 1, 0)) }
+                        Thread.sleep(160)
+                        runCatching { sendCommand(OP_GET_OBJECT_INFO, intArrayOf(objectHandle)) }
+                        sendCommandToStream(
+                            OP_GET_OBJECT,
+                            intArrayOf(objectHandle),
+                            outputStream,
+                            onProgress
+                        )
+                    } else {
+                        throw firstErr
+                    }
+                }
                 if (totalBytes <= 0L) {
                     throw IllegalStateException("Empty file data received")
                 }

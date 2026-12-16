@@ -86,7 +86,9 @@ fun SonyLinkApp(vm: MainViewModel = viewModel()) {
     val files by vm.files.collectAsState()
     val selectedHandles by vm.selectedHandles.collectAsState()
     val transferProgress by vm.transferProgress.collectAsState()
+    val isScanning by vm.isScanning.collectAsState()
     val statusBanner by vm.statusBanner.collectAsState()
+    var pendingTabSwitch by remember { mutableStateOf<Int?>(null) }
     val isVoiceListening by vm.voiceEngine.isListening.collectAsState()
     val lastHeard by vm.voiceEngine.lastHeard.collectAsState()
 
@@ -104,16 +106,26 @@ fun SonyLinkApp(vm: MainViewModel = viewModel()) {
             NavigationBar {
                 NavigationBarItem(
                     selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
+                    onClick = {
+                        if (selectedTab == 2 && (isScanning || transferProgress.isTransferring)) {
+                            pendingTabSwitch = 0
+                        } else {
+                            selectedTab = 0
+                        }
+                    },
                     icon = { Icon(Icons.Default.Wifi, contentDescription = "Connect") },
                     label = { Text("Connect") }
                 )
                 NavigationBarItem(
                     selected = selectedTab == 1,
                     onClick = {
-                        selectedTab = 1
-                        if (connectionState is ConnectionState.Connected) {
-                            vm.autoSwitchToLiveControl()
+                        if (selectedTab == 2 && (isScanning || transferProgress.isTransferring)) {
+                            pendingTabSwitch = 1
+                        } else {
+                            selectedTab = 1
+                            if (connectionState is ConnectionState.Connected) {
+                                vm.autoSwitchToLiveControl()
+                            }
                         }
                     },
                     icon = { Icon(Icons.Default.Videocam, contentDescription = "Live & AI") },
@@ -177,5 +189,36 @@ fun SonyLinkApp(vm: MainViewModel = viewModel()) {
                 )
             }
         }
+    }
+
+    val targetTab = pendingTabSwitch
+    if (targetTab != null) {
+        AlertDialog(
+            onDismissRequest = { pendingTabSwitch = null },
+            title = { Text("Cancel File Transfer / Scan?") },
+            text = {
+                Text(
+                    "Abhi SD card files load ya download ho rahi hain. Kya aap isko cancel karke switch karna chahte hain? (Camera Wi-Fi safely switch hoga, atkega nahi!)"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingTabSwitch = null
+                    selectedTab = targetTab
+                    if (targetTab == 1 && connectionState is ConnectionState.Connected) {
+                        vm.cancelFileOperationsAndSwitchToLive()
+                    } else {
+                        vm.cancelFileOperations()
+                    }
+                }) {
+                    Text("Yes, Cancel & Switch")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingTabSwitch = null }) {
+                    Text("No, Keep Running")
+                }
+            }
+        )
     }
 }

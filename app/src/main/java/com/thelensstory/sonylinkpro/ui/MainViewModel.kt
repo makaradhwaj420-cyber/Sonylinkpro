@@ -50,7 +50,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _statusBanner = MutableStateFlow<String?>(null)
     val statusBanner: StateFlow<String?> = _statusBanner
 
+    private val _isScanning = MutableStateFlow(false)
+    val isScanning: StateFlow<Boolean> = _isScanning
+
     private var liveViewJob: Job? = null
+    private var scanJob: Job? = null
+    private var downloadJob: Job? = null
     // Dedicated background scope so Android Activity pause/recreate never cancels active downloads
     private val bgTransferScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val thumbRequested = HashSet<Int>()
@@ -100,7 +105,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * and loads all SD card photos, RAWs, and videos — just like Sony's official app!
      */
     fun autoSwitchToFileTransferAndScan() {
-        viewModelScope.launch {
+        ptpClient.cancelScanRequested = true
+        scanJob?.cancel()
+        scanJob = viewModelScope.launch {
             liveViewJob?.cancel()
             _statusBanner.value = "Switching camera to Wireless File Transfer mode..."
             val sw = ptpClient.switchFunctionMode(CameraMode.FILE_TRANSFER)
@@ -333,7 +340,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (ptpClient.activeMode != CameraMode.FILE_TRANSFER) {
             autoSwitchToFileTransferAndScan()
         } else {
-            viewModelScope.launch { loadFilesInternal() }
+            ptpClient.cancelScanRequested = true
+            scanJob?.cancel()
+            scanJob = viewModelScope.launch { loadFilesInternal() }
         }
     }
 
@@ -342,33 +351,63 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         thumbRequested.clear()
         thumbCache.clear()
         _files.value = emptyList()
+        _isScanning.value = true
         _statusBanner.value = "Live loading SD card photos & videos..."
-        val res = ptpClient.listCameraFiles(
-            maxFiles = Int.MAX_VALUE,
-            onScanProgress = { foundCount ->
-                _statusBanner.value = "Live loading... $foundCount files found"
-            },
-            onBatchLoaded = { batch ->
-                val merged = batch.map { f ->
-                    val cached = thumbCache[f.objectHandle]
-                    if (cached != null) f.copy(thumbnail = cached) else f
+        try {
+            val res = ptpClient.listCameraFiles(
+                maxFiles = Int.MAX_VALUE,
+                onScanProgress = { foundCount ->
+                    _statusBanner.value = "Live loading... $foundCount files found"
+                },
+                onBatchLoaded = { batch ->
+                    val merged = batch.map { f ->
+                        val cached = thumbCache[f.objectHandle]
+                        if (cached != null) f.copy(thumbnail = cached) else f
+                    }
+                    _files.value = merged
                 }
-                _files.value = merged
-            }
-        )
-        res.fold(
-            onSuccess = { list ->
-                val merged = list.map { f ->
-                    val cached = thumbCache[f.objectHandle]
-                    if (cached != null) f.copy(thumbnail = cached) else f
+            )
+            res.fold(
+                onSuccess = { list ->
+                    val merged = list.map { f ->
+                        val cached = thumbCache[f.objectHandle]
+                        if (cached != null) f.copy(thumbnail = cached) else f
+                    }
+                    _files.value = merged
+                    if (!ptpClient.cancelScanRequested) {
+                        _statusBanner.value = "${merged.size} files loaded from SD card!"
+                    }
+                },
+                onFailure = { e ->
+                    if (!ptpClient.cancelScanRequested) {
+                        _statusBanner.value = e.message ?: "SD card scan failed"
+                    }
                 }
-                _files.value = merged
-                _statusBanner.value = "${merged.size} files loaded from SD card!"
-            },
-            onFailure = { e ->
-                _statusBanner.value = e.message ?: "SD card scan failed"
-            }
-        )
+            )
+        } finally {
+            _isScanning.value = false
+        }
+    }
+
+    fun cancelFileOperations() {
+        ptpClient.cancelScanRequested = true
+        scanJob?.cancel()
+        downloadJob?.cancel()
+        _isScanning.value = false
+        _transferProgress.value = TransferProgress(isTransferring = false)
+        _statusBanner.value = "File transfer / scan cancel kar diya gaya."
+    }
+
+    fun cancelFileOperationsAndSwitchToLive() {
+        ptpClient.cancelScanRequested = true
+        scanJob?.cancel()
+        downloadJob?.cancel()
+        _isScanning.value = false
+        _transferProgress.value = TransferProgress(isTransferring = false)
+        viewModelScope.launch {
+            delay(180)
+            autoSwitchToLiveControl()
+        }
     }
 
     fun requestThumbnail(handle: Int) {
@@ -420,7 +459,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val selected = _files.value.filter { _selectedHandles.value.contains(it.objectHandle) }
         if (selected.isEmpty()) return
 
-        bgTransferScope.launch {
+        // Stop any running SD scan first so Sony never returns 0x200F Access_Denied
+        ptpClient.cancelScanRequested = true
+        scanJob?.cancel()
+        _isScanning.value = false
+
+        downloadJob?.cancel()
+        downloadJob = bgTransferScope.launch {
             var savedCount = 0
             var failedCount = 0
             var lastError: String? = null
@@ -464,7 +509,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             errText.contains("reset", ignoreCase = true) ||
                             errText.contains("closed", ignoreCase = true) ||
                             errText.contains("disconnected", ignoreCase = true) ||
-                            errText.contains("timed out", ignoreCase = true)
+                            errText.contains("timed out", ignoreCase = true) ||
+                            errText.contains("0x200f", ignoreCase = true)
                         if (isSocketDrop) {
                             TransferKeepAliveService.startOrUpdate(
                                 getApplication(),
