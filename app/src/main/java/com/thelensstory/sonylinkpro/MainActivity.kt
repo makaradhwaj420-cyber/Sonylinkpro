@@ -1,0 +1,176 @@
+package com.thelensstory.sonylinkpro
+
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.thelensstory.sonylinkpro.model.ConnectionState
+import com.thelensstory.sonylinkpro.ui.MainViewModel
+import com.thelensstory.sonylinkpro.ui.screens.ConnectScreen
+import com.thelensstory.sonylinkpro.ui.screens.FileManagerScreen
+import com.thelensstory.sonylinkpro.ui.screens.LiveControlScreen
+import com.thelensstory.sonylinkpro.ui.theme.SonyLinkProTheme
+
+class MainActivity : ComponentActivity() {
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val perms = mutableListOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.RECORD_AUDIO
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.NEARBY_WIFI_DEVICES)
+            perms.add(Manifest.permission.READ_MEDIA_IMAGES)
+            perms.add(Manifest.permission.READ_MEDIA_VIDEO)
+            perms.add(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+            perms.add(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        }
+        permissionLauncher.launch(perms.toTypedArray())
+
+        // Request Android Unrestricted Background / Ignore Battery Optimization (crucial for Vivo/Funtouch OS)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runCatching {
+                val pm = getSystemService(POWER_SERVICE) as PowerManager
+                if (!pm.isIgnoringBatteryOptimizations(packageName)) {
+                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                    startActivity(intent)
+                }
+            }
+        }
+
+        setContent {
+            SonyLinkProTheme {
+                SonyLinkApp()
+            }
+        }
+    }
+}
+
+@Composable
+fun SonyLinkApp(vm: MainViewModel = viewModel()) {
+    var selectedTab by remember { mutableIntStateOf(0) }
+
+    val connectionState by vm.connectionState.collectAsState()
+    val liveFrame by vm.liveViewFrame.collectAsState()
+    val settings by vm.cameraSettings.collectAsState()
+    val files by vm.files.collectAsState()
+    val selectedHandles by vm.selectedHandles.collectAsState()
+    val transferProgress by vm.transferProgress.collectAsState()
+    val statusBanner by vm.statusBanner.collectAsState()
+    val isVoiceListening by vm.voiceEngine.isListening.collectAsState()
+    val lastHeard by vm.voiceEngine.lastHeard.collectAsState()
+
+    val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(statusBanner) {
+        statusBanner?.let {
+            snackbarHostState.showSnackbar(it)
+            vm.clearBanner()
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    icon = { Icon(Icons.Default.Wifi, contentDescription = "Connect") },
+                    label = { Text("Connect") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 1,
+                    onClick = {
+                        selectedTab = 1
+                        if (connectionState is ConnectionState.Connected) {
+                            vm.autoSwitchToLiveControl()
+                        }
+                    },
+                    icon = { Icon(Icons.Default.Videocam, contentDescription = "Live & AI") },
+                    label = { Text("Live & AI") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 2,
+                    onClick = {
+                        selectedTab = 2
+                        if (connectionState is ConnectionState.Connected) {
+                            vm.autoSwitchToFileTransferAndScan()
+                        }
+                    },
+                    icon = { Icon(Icons.Default.Folder, contentDescription = "Files") },
+                    label = { Text("Files") }
+                )
+            }
+        }
+    ) { padding ->
+        Box(modifier = Modifier.padding(padding)) {
+            when (selectedTab) {
+                0 -> ConnectScreen(
+                    connectionState = connectionState,
+                    onDirectPtp = { ip, mode -> vm.connectDirectPtp(ip, mode) },
+                    onConnectWifi = { s, p, ip, mode -> vm.connectWithWifi(s, p, ip, mode) },
+                    onDisconnect = { vm.disconnect() }
+                )
+                1 -> LiveControlScreen(
+                    liveFrame = liveFrame,
+                    settings = settings,
+                    isVoiceListening = isVoiceListening,
+                    lastHeard = lastHeard,
+                    onClickPhoto = { vm.clickPhoto() },
+                    onToggleVideo = { vm.toggleVideoRecording() },
+                    onStepIso = { vm.stepIso(it) },
+                    onStepShutter = { vm.stepShutter(it) },
+                    onStepAperture = { vm.stepAperture(it) },
+                    onSetMode = { lbl, code -> vm.changeShootingMode(lbl, code) },
+                    onSetWb = { lbl, code -> vm.setWhiteBalance(lbl, code) },
+                    onToggleAutoSave = { vm.toggleAutoSaveShots() },
+                    onToggleGrid = { vm.toggleGrid() },
+                    onStepProSetting = { lbl, prop, delta -> vm.stepProSetting(lbl, prop, delta) },
+                    onTriggerProAction = { lbl, ctrl -> vm.triggerProAction(lbl, ctrl) },
+                    onToggleVoice = {
+                        if (isVoiceListening) vm.voiceEngine.stopListening()
+                        else vm.voiceEngine.startListening(continuous = true)
+                    }
+                )
+                2 -> FileManagerScreen(
+                    files = files,
+                    selectedHandles = selectedHandles,
+                    transferProgress = transferProgress,
+                    onRefresh = { vm.loadFiles() },
+                    onAutoImportClick = { vm.autoSwitchToFileTransferAndScan() },
+                    onToggleSelect = { vm.toggleSelectFile(it) },
+                    onSelectAll = { vm.selectAllInCategory(it) },
+                    onClearSelection = { vm.clearSelection() },
+                    onDownloadSelected = { vm.downloadSelectedFiles() },
+                    onRequestThumb = { vm.requestThumbnail(it) }
+                )
+            }
+        }
+    }
+}
