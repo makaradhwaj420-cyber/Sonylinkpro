@@ -627,6 +627,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             VoiceCommand.ClickPhoto -> clickPhoto()
             VoiceCommand.StartVideo -> if (!_cameraSettings.value.isRecording) toggleVideoRecording()
             VoiceCommand.StopVideo -> if (_cameraSettings.value.isRecording) toggleVideoRecording()
+            VoiceCommand.ZoomIn -> pulseZoom(6, 650L)
+            VoiceCommand.ZoomOut -> pulseZoom(-6, 650L)
         }
     }
 

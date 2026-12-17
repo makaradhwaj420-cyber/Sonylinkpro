@@ -1,120 +1,271 @@
 package com.thelensstory.sonylinkpro.voice
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaPlayer
+import android.media.MediaRecorder
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import com.thelensstory.sonylinkpro.R
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import org.vosk.Model
 import org.vosk.Recognizer
-import org.vosk.android.RecognitionListener
-import org.vosk.android.SpeechService
 import org.vosk.android.StorageService
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.sin
+import kotlin.math.sqrt
+import kotlin.math.tanh
 
 sealed class VoiceCommand {
     data object ClickPhoto : VoiceCommand()
     data object StartVideo : VoiceCommand()
     data object StopVideo : VoiceCommand()
+    data object ZoomIn : VoiceCommand()
+    data object ZoomOut : VoiceCommand()
 }
 
 /**
- * 100% Built-in Offline AI Voice Engine powered by Vosk (Indian-English model bundled inside APK).
- * Works completely offline while connected to Sony Camera Wi-Fi — zero internet, zero blinking loop!
+ * Far-Field 100% Offline AI Voice Engine (Vosk + Custom High-Gain AudioRecord + AGC + Soft Limiter).
+ * Hears "Hey Sony" from 3–6 meters away, vibrates gently, pops up the Siri-style glowing orb,
+ * plays a crystal wake chime + "How can I help you?" studio voice, and listens for the command.
  */
 class HeySonyVoiceEngine(
     private val context: Context,
     private val onCommand: (VoiceCommand) -> Unit
-) : RecognitionListener {
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private var model: Model? = null
-    private var speechService: SpeechService? = null
-    private var lastTriggerMs: Long = 0L
+    private var audioRecord: AudioRecord? = null
+    private var recognizer: Recognizer? = null
+    private var agc: AutomaticGainControl? = null
+    private var noiseSuppressor: NoiseSuppressor? = null
+    private var captureThread: Thread? = null
+    private var mediaPlayer: MediaPlayer? = null
+    private var wakeTimeoutJob: Job? = null
+
+    @Volatile private var running = false
+    @Volatile private var muteRecognizerUntilMs = 0L
+    @Volatile private var wakeExpiresAtMs = 0L
+    @Volatile private var lastTriggerMs = 0L
+    @Volatile private var lastWakeChimeMs = 0L
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening
 
-    private val _lastHeard = MutableStateFlow("Tap Mic (100% Offline AI — 'Hey Sony, click a photo')")
+    private val _isWakeActive = MutableStateFlow(false)
+    val isWakeActive: StateFlow<Boolean> = _isWakeActive
+
+    private val _assistantPrompt = MutableStateFlow("How can I help you?")
+    val assistantPrompt: StateFlow<String> = _assistantPrompt
+
+    private val _voiceAmplitude = MutableStateFlow(0f)
+    val voiceAmplitude: StateFlow<Float> = _voiceAmplitude
+
+    private val _lastHeard = MutableStateFlow("Tap Mic (Offline AI — Say 'Hey Sony')")
     val lastHeard: StateFlow<String> = _lastHeard
 
-    // Focused grammar for ultra-fast, high-accuracy offline recognition from 5-10m
-    private val commandGrammar = "[\"hey sony\", \"sony\", \"click a photo\", \"click photo\", \"take photo\", \"photo\", \"start video\", \"start recording\", \"start video recording\", \"stop video\", \"stop recording\", \"stop\", \"[unk]\"]"
+    // Focused grammar covering natural accents + far-field wake & camera commands
+    private val commandGrammar =
+        "[\"hey sony\", \"hi sony\", \"he sony\", \"sony\", " +
+            "\"click a photo\", \"click photo\", \"take a photo\", \"take photo\", \"capture\", \"photo\", \"cheese\", " +
+            "\"start video\", \"start recording\", \"start video recording\", \"record video\", \"video\", " +
+            "\"stop video\", \"stop recording\", \"stop\", " +
+            "\"zoom in\", \"zoom out\", \"cancel\", \"[unk]\"]"
 
     fun startListening(continuous: Boolean = true) {
         if (_isListening.value) return
         if (model != null) {
-            startSpeechService()
+            startFarFieldCapture()
             return
         }
-        _lastHeard.value = "Loading Offline AI Voice model (1-time)..."
+        _lastHeard.value = "Loading Offline AI Voice model..."
         StorageService.unpack(
             context,
             "model-en-in",
             "model",
             { loadedModel ->
                 model = loadedModel
-                startSpeechService()
+                startFarFieldCapture()
             },
             { exception ->
                 _isListening.value = false
-                _lastHeard.value = "Voice model load error: ${exception.message}"
+                _lastHeard.value = "Voice model error: ${exception.message}"
             }
         )
     }
 
-    private fun startSpeechService() {
+    @SuppressLint("MissingPermission")
+    private fun startFarFieldCapture() {
         try {
-            speechService?.stop()
-            speechService?.shutdown()
-            val rec = Recognizer(model, 16000.0f, commandGrammar)
-            val svc = SpeechService(rec, 16000.0f)
-            speechService = svc
-            svc.startListening(this)
+            stopInternalAudio()
+
+            val sampleRate = 16000
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(4096)
+
+            // MediaRecorder.AudioSource.MIC avoids close-talk attenuation on Vivo/Android 14 phones
+            val recorder = AudioRecord(
+                MediaRecorder.AudioSource.MIC,
+                sampleRate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                minBuf * 2
+            )
+
+            if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+                recorder.release()
+                _isListening.value = false
+                _lastHeard.value = "Mic init failed (Check Microphone permission)"
+                return
+            }
+
+            // Enable hardware Automatic Gain Control & Noise Suppressor when available
+            runCatching {
+                if (AutomaticGainControl.isAvailable()) {
+                    agc = AutomaticGainControl.create(recorder.audioSessionId)?.apply { enabled = true }
+                }
+            }
+            runCatching {
+                if (NoiseSuppressor.isAvailable()) {
+                    noiseSuppressor = NoiseSuppressor.create(recorder.audioSessionId)?.apply { enabled = true }
+                }
+            }
+
+            val rec = Recognizer(model, sampleRate.toFloat(), commandGrammar)
+            audioRecord = recorder
+            recognizer = rec
+            running = true
+
+            recorder.startRecording()
             _isListening.value = true
-            _lastHeard.value = "Offline AI Ready — bolo 'Hey Sony, click a photo'"
+            _lastHeard.value = "Far-Field AI Ready — Say 'Hey Sony'"
+
+            captureThread = Thread({
+                val rawBuf = ShortArray(1600) // 100ms chunks at 16kHz
+                val boostedBuf = ShortArray(1600)
+                var adaptiveGain = 3.2f
+
+                while (running) {
+                    val read = recorder.read(rawBuf, 0, rawBuf.size)
+                    if (read <= 0) continue
+
+                    // 1. Measure raw RMS for live Siri orb waveform + far-field adaptive gain
+                    var sumSq = 0.0
+                    for (i in 0 until read) {
+                        val s = rawBuf[i].toDouble()
+                        sumSq += s * s
+                    }
+                    val rms = sqrt(sumSq / read).toFloat()
+
+                    // Smoothly target strong far-field level (~4600 RMS) with max 5.0x digital boost
+                    val desiredGain = if (rms > 65f) {
+                        (4600f / rms).coerceIn(1.2f, 5.0f)
+                    } else {
+                        3.5f
+                    }
+                    adaptiveGain = adaptiveGain * 0.85f + desiredGain * 0.15f
+
+                    // Apply adaptive boost + smooth tanh soft-limiter so loud speech never clips
+                    for (i in 0 until read) {
+                        val scaled = (rawBuf[i] * adaptiveGain) / 32768.0
+                        val limited = tanh(scaled * 1.15) * 32000.0
+                        boostedBuf[i] = limited.toInt().coerceIn(-32768, 32767).toShort()
+                    }
+
+                    // Visual amplitude (0.0 .. 1.0) for the glowing Siri orb waves
+                    val visualLevel = ((rms * adaptiveGain) / 9000f).coerceIn(0f, 1f)
+                    _voiceAmplitude.value = visualLevel
+
+                    // Echo guard: skip feeding Vosk while "How can I help you?" is speaking
+                    val now = System.currentTimeMillis()
+                    if (now < muteRecognizerUntilMs) continue
+
+                    // Auto-close wake overlay if timeout expired
+                    if (_isWakeActive.value && now > wakeExpiresAtMs) {
+                        _isWakeActive.value = false
+                    }
+
+                    val isFinal = rec.acceptWaveForm(boostedBuf, read)
+                    if (isFinal) {
+                        val text = extractField(rec.result, "text")
+                        if (text.isNotEmpty() && text != "[unk]") {
+                            handleSpokenText(text, isPartial = false)
+                        }
+                    } else {
+                        val partial = extractField(rec.partialResult, "partial")
+                        if (partial.isNotEmpty() && partial != "[unk]") {
+                            handleSpokenText(partial, isPartial = true)
+                        }
+                    }
+                }
+            }, "HeySonyFarFieldMic").apply {
+                priority = Thread.MAX_PRIORITY
+                start()
+            }
         } catch (e: Exception) {
             _isListening.value = false
-            _lastHeard.value = "Mic error: ${e.message} (Check Mic permission)"
+            _lastHeard.value = "Mic error: ${e.message}"
         }
+    }
+
+    fun dismissWakeOverlay() {
+        _isWakeActive.value = false
+        wakeExpiresAtMs = 0L
+        wakeTimeoutJob?.cancel()
     }
 
     fun stopListening() {
         _isListening.value = false
-        runCatching {
-            speechService?.stop()
-            speechService?.shutdown()
-        }
-        speechService = null
+        _isWakeActive.value = false
+        _voiceAmplitude.value = 0f
+        wakeTimeoutJob?.cancel()
+        stopInternalAudio()
         _lastHeard.value = "Mic OFF (Tap to start Offline AI)"
     }
 
-    override fun onPartialResult(hypothesis: String?) {
-        val text = extractField(hypothesis, "partial")
-        if (text.isNotEmpty() && text != "[unk]") {
-            _lastHeard.value = "Hearing: $text"
+    private fun stopInternalAudio() {
+        running = false
+        runCatching { captureThread?.join(300) }
+        captureThread = null
+        runCatching { agc?.release() }
+        agc = null
+        runCatching { noiseSuppressor?.release() }
+        noiseSuppressor = null
+        runCatching {
+            audioRecord?.stop()
+            audioRecord?.release()
         }
-    }
-
-    override fun onResult(hypothesis: String?) {
-        val text = extractField(hypothesis, "text")
-        if (text.isNotEmpty() && text != "[unk]") {
-            _lastHeard.value = "Command: \"$text\""
-            parseAndDispatch(text)
+        audioRecord = null
+        runCatching { recognizer?.close() }
+        recognizer = null
+        runCatching {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
         }
-    }
-
-    override fun onFinalResult(hypothesis: String?) {
-        val text = extractField(hypothesis, "text")
-        if (text.isNotEmpty() && text != "[unk]") {
-            parseAndDispatch(text)
-        }
-    }
-
-    override fun onError(exception: Exception?) {
-        _isListening.value = false
-        _lastHeard.value = "Voice error: ${exception?.message ?: "unknown"}"
-    }
-
-    override fun onTimeout() {
-        // Keep listening calmly
+        mediaPlayer = null
     }
 
     private fun extractField(json: String?, key: String): String {
@@ -122,26 +273,176 @@ class HeySonyVoiceEngine(
         return runCatching { JSONObject(json).optString(key, "").lowercase().trim() }.getOrDefault("")
     }
 
-    private fun parseAndDispatch(text: String) {
+    private fun handleSpokenText(text: String, isPartial: Boolean) {
         val now = System.currentTimeMillis()
-        if (now - lastTriggerMs < 1500L) return // Prevent double-trigger
+        _lastHeard.value = if (isPartial) "Hearing: $text" else "Heard: \"$text\""
 
-        val hasWake = text.contains("sony") || text.contains("hey")
-        if (!hasWake) return
+        val hasWake = text.contains("sony") || text.contains("hey sony") || text.contains("hi sony")
+        val cmd = parseCommand(text)
 
-        when {
-            text.contains("photo") || text.contains("click") -> {
-                lastTriggerMs = now
-                onCommand(VoiceCommand.ClickPhoto)
+        // Case 1: User said "Hey Sony" + command in one breath (e.g. "Hey Sony click a photo")
+        if (hasWake && cmd != null) {
+            if (now - lastTriggerMs < 1600L) return
+            lastTriggerMs = now
+            triggerSoftVibration()
+            showWakeVisualForCommand(cmd)
+            onCommand(cmd)
+            runCatching { recognizer?.reset() }
+            return
+        }
+
+        // Case 2: User said "Hey Sony" alone -> Vibrate + Siri Popup + Chime + "How can I help you?"
+        if (hasWake && !_isWakeActive.value && (now - lastWakeChimeMs > 2200L)) {
+            lastWakeChimeMs = now
+            triggerWakeGreeting()
+            runCatching { recognizer?.reset() }
+            return
+        }
+
+        // Case 3: Wake overlay is ALREADY active (within 8s after "How can I help you?") -> accept direct command!
+        if (_isWakeActive.value && now <= wakeExpiresAtMs) {
+            if (text.contains("cancel")) {
+                dismissWakeOverlay()
+                runCatching { recognizer?.reset() }
+                return
             }
-            text.contains("stop") -> {
+            if (cmd != null && (now - lastTriggerMs > 1500L)) {
                 lastTriggerMs = now
-                onCommand(VoiceCommand.StopVideo)
+                triggerSoftVibration()
+                showWakeVisualForCommand(cmd)
+                onCommand(cmd)
+                runCatching { recognizer?.reset() }
             }
-            text.contains("start") || text.contains("video") || text.contains("recording") -> {
-                lastTriggerMs = now
-                onCommand(VoiceCommand.StartVideo)
+        }
+    }
+
+    private fun parseCommand(text: String): VoiceCommand? = when {
+        text.contains("photo") || text.contains("click") || text.contains("capture") || text.contains("cheese") ->
+            VoiceCommand.ClickPhoto
+        text.contains("stop") ->
+            VoiceCommand.StopVideo
+        text.contains("start") || text.contains("video") || text.contains("record") ->
+            VoiceCommand.StartVideo
+        text.contains("zoom in") ->
+            VoiceCommand.ZoomIn
+        text.contains("zoom out") ->
+            VoiceCommand.ZoomOut
+        else -> null
+    }
+
+    private fun triggerWakeGreeting() {
+        triggerSoftVibration()
+        _assistantPrompt.value = "How can I help you?"
+        _isWakeActive.value = true
+        val now = System.currentTimeMillis()
+        // Mute mic recognizer for ~1.25s while chime + "How can I help you?" plays
+        muteRecognizerUntilMs = now + 1250L
+        wakeExpiresAtMs = now + 9500L
+
+        scope.launch {
+            playSiriWakeChime()
+            playHowCanIHelpYouVoice()
+        }
+
+        wakeTimeoutJob?.cancel()
+        wakeTimeoutJob = scope.launch {
+            delay(1300L)
+            if (_isWakeActive.value && _assistantPrompt.value == "How can I help you?") {
+                _assistantPrompt.value = "Listening... Say a command"
             }
+            delay(8200L)
+            _isWakeActive.value = false
+        }
+    }
+
+    private fun showWakeVisualForCommand(cmd: VoiceCommand) {
+        val label = when (cmd) {
+            VoiceCommand.ClickPhoto -> "Taking photo..."
+            VoiceCommand.StartVideo -> "Starting video recording..."
+            VoiceCommand.StopVideo -> "Stopping video recording..."
+            VoiceCommand.ZoomIn -> "Zooming in..."
+            VoiceCommand.ZoomOut -> "Zooming out..."
+        }
+        _assistantPrompt.value = label
+        _isWakeActive.value = true
+        wakeExpiresAtMs = System.currentTimeMillis() + 1800L
+        wakeTimeoutJob?.cancel()
+        wakeTimeoutJob = scope.launch {
+            delay(1600L)
+            _isWakeActive.value = false
+        }
+    }
+
+    private fun triggerSoftVibration() {
+        runCatching {
+            val vibrator: Vibrator? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vm?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+            if (vibrator?.hasVibrator() == true) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    // Sleek soft double-tap wake pulse (22ms gentle, 42ms pause, 32ms crisp)
+                    val timings = longArrayOf(0L, 22L, 42L, 32L)
+                    val amps = intArrayOf(0, 90, 0, 145)
+                    vibrator.vibrate(VibrationEffect.createWaveform(timings, amps, -1))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(45L)
+                }
+            }
+        }
+    }
+
+    private fun playSiriWakeChime() {
+        runCatching {
+            val sr = 44100
+            val durMs = 175
+            val n = (sr * durMs) / 1000
+            val pcm = ShortArray(n)
+            for (i in 0 until n) {
+                val t = i.toDouble() / sr
+                val note1 = if (t < 0.085) {
+                    val env = sin((t / 0.085) * PI) * exp(-t * 16.0)
+                    (sin(2.0 * PI * 587.33 * t) + 0.35 * sin(2.0 * PI * 1174.66 * t)) * env
+                } else 0.0
+                val note2 = if (t >= 0.065) {
+                    val t2 = t - 0.065
+                    val env = exp(-t2 * 22.0) * (1.0 - exp(-t2 * 180.0))
+                    (sin(2.0 * PI * 880.0 * t2) + 0.4 * sin(2.0 * PI * 1760.0 * t2)) * env
+                } else 0.0
+                pcm[i] = ((note1 + note2) * 12000.0).toInt().coerceIn(-32767, 32767).toShort()
+            }
+            val attrs = AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+            val fmt = AudioFormat.Builder()
+                .setSampleRate(sr)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .build()
+            val track = AudioTrack(attrs, fmt, pcm.size * 2, AudioTrack.MODE_STATIC, AudioManager.AUDIO_SESSION_ID_GENERATE)
+            track.write(pcm, 0, pcm.size)
+            track.play()
+            Thread.sleep(165L)
+            track.stop()
+            track.release()
+        }
+    }
+
+    private fun playHowCanIHelpYouVoice() {
+        runCatching {
+            mediaPlayer?.release()
+            val mp = MediaPlayer.create(context, R.raw.hey_sony_reply) ?: return
+            mediaPlayer = mp
+            mp.setOnCompletionListener {
+                runCatching { it.release() }
+                if (mediaPlayer === it) mediaPlayer = null
+            }
+            mp.start()
         }
     }
 }

@@ -14,6 +14,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
@@ -28,6 +29,7 @@ import com.thelensstory.sonylinkpro.ui.MainViewModel
 import com.thelensstory.sonylinkpro.ui.screens.ConnectScreen
 import com.thelensstory.sonylinkpro.ui.screens.FileManagerScreen
 import com.thelensstory.sonylinkpro.ui.screens.LiveControlScreen
+import com.thelensstory.sonylinkpro.ui.screens.SiriWakeOverlay
 import com.thelensstory.sonylinkpro.ui.theme.SonyLinkProTheme
 
 class MainActivity : ComponentActivity() {
@@ -97,6 +99,9 @@ fun SonyLinkApp(vm: MainViewModel = viewModel(), onExitApp: () -> Unit = {}) {
     }
     val isVoiceListening by vm.voiceEngine.isListening.collectAsState()
     val lastHeard by vm.voiceEngine.lastHeard.collectAsState()
+    val isWakeActive by vm.voiceEngine.isWakeActive.collectAsState()
+    val assistantPrompt by vm.voiceEngine.assistantPrompt.collectAsState()
+    val voiceAmplitude by vm.voiceEngine.voiceAmplitude.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(statusBanner) {
@@ -106,6 +111,7 @@ fun SonyLinkApp(vm: MainViewModel = viewModel(), onExitApp: () -> Unit = {}) {
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
@@ -199,6 +205,15 @@ fun SonyLinkApp(vm: MainViewModel = viewModel(), onExitApp: () -> Unit = {}) {
                 )
             }
         }
+    }
+
+    SiriWakeOverlay(
+        visible = isWakeActive,
+        promptText = assistantPrompt,
+        heardText = lastHeard,
+        amplitude = voiceAmplitude,
+        onDismiss = { vm.voiceEngine.dismissWakeOverlay() }
+    )
     }
 
     val targetTab = pendingTabSwitch
