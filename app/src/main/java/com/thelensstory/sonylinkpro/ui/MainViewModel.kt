@@ -64,6 +64,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun connectDirectPtp(ip: String = "192.168.122.1", mode: CameraMode = CameraMode.REMOTE_SHOOT) {
         viewModelScope.launch {
             liveViewJob?.cancel()
+            ptpClient.cameraNetwork = wifiManager.activeCameraNetwork ?: wifiManager.findActiveWifiNetwork()
             _connectionState.value = ConnectionState.ConnectingPtp(ip)
             val res = ptpClient.connect(ip, mode)
             res.fold(
@@ -91,11 +92,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun connectWithWifi(ssid: String, password: String, ip: String, mode: CameraMode) {
-        _connectionState.value = ConnectionState.ConnectingWifi(ssid)
+        _connectionState.value = ConnectionState.ConnectingWifi(ssid.ifEmpty { "Sony Camera Wi-Fi" })
         wifiManager.connectToCameraWifi(
             ssid = ssid,
             password = password,
-            onConnected = { connectDirectPtp(ip, mode) },
+            onConnected = { net ->
+                ptpClient.cameraNetwork = net ?: wifiManager.findActiveWifiNetwork()
+                connectDirectPtp(ip, mode)
+            },
             onFailed = { err -> _connectionState.value = ConnectionState.Error(err) }
         )
     }
@@ -154,7 +158,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             TransferKeepAliveService.stop(getApplication())
             ptpClient.disconnect()
-            wifiManager.releaseNetwork()
+            ptpClient.cameraNetwork = null
+        wifiManager.releaseNetwork()
             _connectionState.value = ConnectionState.Disconnected
             _liveViewFrame.value = null
         }
@@ -640,6 +645,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         TransferKeepAliveService.stop(getApplication())
         voiceEngine.stopListening()
+        ptpClient.cameraNetwork = null
         wifiManager.releaseNetwork()
     }
 }

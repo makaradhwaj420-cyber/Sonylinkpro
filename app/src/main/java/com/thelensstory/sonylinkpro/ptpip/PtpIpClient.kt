@@ -1,5 +1,7 @@
 package com.thelensstory.sonylinkpro.ptpip
 
+import android.net.Network
+
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.thelensstory.sonylinkpro.model.CameraFile
@@ -163,6 +165,9 @@ class PtpIpClient {
     var connectedIp: String = "192.168.122.1"
         private set
 
+    @Volatile
+    var cameraNetwork: Network? = null
+
     suspend fun connect(
         ip: String = "192.168.122.1",
         mode: CameraMode = CameraMode.REMOTE_SHOOT,
@@ -172,7 +177,7 @@ class PtpIpClient {
             try {
                 disconnectInternal()
 
-                val cSocket = Socket()
+                val cSocket = runCatching { cameraNetwork?.socketFactory?.createSocket() }.getOrNull() ?: Socket()
                 cSocket.connect(InetSocketAddress(ip, port), 6000)
                 cSocket.soTimeout = 15000
                 cSocket.tcpNoDelay = true
@@ -202,7 +207,7 @@ class PtpIpClient {
                 }
                 val connectionNumber = ByteBuffer.wrap(ackPayload).order(ByteOrder.LITTLE_ENDIAN).int
 
-                val eSocket = Socket()
+                val eSocket = runCatching { cameraNetwork?.socketFactory?.createSocket() }.getOrNull() ?: Socket()
                 eSocket.connect(InetSocketAddress(ip, port), 6000)
                 eSocket.soTimeout = 15000
                 eSocket.keepAlive = true

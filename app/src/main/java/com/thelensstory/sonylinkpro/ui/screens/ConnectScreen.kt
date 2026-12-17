@@ -1,5 +1,6 @@
 package com.thelensstory.sonylinkpro.ui.screens
 
+import android.content.Context
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -11,6 +12,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -27,10 +29,21 @@ fun ConnectScreen(
     onConnectWifi: (String, String, String, CameraMode) -> Unit,
     onDisconnect: () -> Unit
 ) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("sonylink_camera_prefs", Context.MODE_PRIVATE) }
+
     var selectedMode by remember { mutableStateOf(CameraMode.REMOTE_SHOOT) }
-    var ip by remember { mutableStateOf("192.168.122.1") }
-    var ssid by remember { mutableStateOf("DIRECT-") }
-    var password by remember { mutableStateOf("") }
+    var ip by remember { mutableStateOf(prefs.getString("camera_ip", "192.168.122.1") ?: "192.168.122.1") }
+    var ssid by remember { mutableStateOf(prefs.getString("camera_ssid", "DIRECT-") ?: "DIRECT-") }
+    var password by remember { mutableStateOf(prefs.getString("camera_pass", "") ?: "") }
+
+    fun saveCameraPrefs() {
+        prefs.edit()
+            .putString("camera_ip", ip.trim())
+            .putString("camera_ssid", ssid.trim())
+            .putString("camera_pass", password)
+            .apply()
+    }
 
     Column(
         modifier = Modifier
@@ -39,8 +52,8 @@ fun ConnectScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("SonyLink Pro v4", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
-        Text("Auto-Switch File Transfer + Built-in Offline AI Voice", fontSize = 13.sp, color = Color(0xFF9CA3AF))
+        Text("SonyLink Pro", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Text("Dual-Network Camera Wi-Fi (4G/5G Stays ON) + Offline AI Voice", fontSize = 12.sp, color = Color(0xFF9CA3AF))
 
         Card(
             colors = CardDefaults.cardColors(containerColor = CardDark),
@@ -59,32 +72,39 @@ fun ConnectScreen(
                 )
                 val statusText = when (connectionState) {
                     ConnectionState.Disconnected -> "Disconnected"
-                    is ConnectionState.ConnectingWifi -> "Joining Wi-Fi: ${connectionState.ssid}..."
+                    is ConnectionState.ConnectingWifi -> "Requesting Camera Wi-Fi: ${connectionState.ssid}..."
                     is ConnectionState.ConnectingPtp -> "Connecting PTP/IP: ${connectionState.ip}..."
-                    is ConnectionState.Connected -> "Connected (${connectionState.mode.label})"
+                    is ConnectionState.Connected -> "Connected (${connectionState.mode.label}) • Dual-Network Ready"
                     is ConnectionState.Error -> "Error: ${connectionState.message}"
                 }
-                Text(statusText, fontWeight = FontWeight.SemiBold, color = Color.White, fontSize = 14.sp)
+                Text(statusText, fontWeight = FontWeight.SemiBold, color = Color.White, fontSize = 13.sp)
             }
         }
 
+        // PRIMARY: Official Sony-Style Dual-Network Auto-Connect (Camera Wi-Fi + 4G/5G Internet ON!)
         Card(
             colors = CardDefaults.cardColors(containerColor = CardDark),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("One-Tap Connect", fontWeight = FontWeight.Bold, color = SonyOrange)
+                Text("Smart Dual-Connect (Camera + 4G/5G ON)", fontWeight = FontWeight.Bold, color = SonyOrange)
                 Text(
-                    "Once connected, tap the Files tab to automatically switch your Sony camera into Wireless File Transfer mode.",
+                    "Save your Sony camera Wi-Fi once. Tap below to request a direct camera Wi-Fi link while keeping your 4G/5G mobile internet running at the same time.",
                     fontSize = 12.sp,
                     color = Color(0xFFD1D5DB)
                 )
-
                 OutlinedTextField(
-                    value = ip,
-                    onValueChange = { ip = it },
-                    label = { Text("Camera IP (Default 192.168.122.1)") },
+                    value = ssid,
+                    onValueChange = { ssid = it },
+                    label = { Text("Camera Wi-Fi SSID (e.g. DIRECT-xxxx:ZV-E10)") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = password,
+                    onValueChange = { password = it },
+                    label = { Text("Camera Wi-Fi Password (Saved Locally)") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
@@ -99,42 +119,42 @@ fun ConnectScreen(
                     }
                 } else {
                     Button(
-                        onClick = { onDirectPtp(ip, selectedMode) },
+                        onClick = {
+                            saveCameraPrefs()
+                            onConnectWifi(ssid.trim(), password, ip.trim(), selectedMode)
+                        },
                         colors = ButtonDefaults.buttonColors(containerColor = SonyOrange),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text("Connect to Sony Camera")
+                        Text("Auto-Connect Camera (Keep Internet ON)")
                     }
                 }
             }
         }
 
+        // SECONDARY: Direct PTP/IP Connect (if already joined camera Wi-Fi in Android Settings)
         Card(
             colors = CardDefaults.cardColors(containerColor = CardDark),
             shape = RoundedCornerShape(16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Auto Wi-Fi Join (Optional)", fontWeight = FontWeight.Bold, color = Color.White)
+                Text("Direct PTP/IP Connect (Already on Wi-Fi)", fontWeight = FontWeight.Bold, color = Color.White)
                 OutlinedTextField(
-                    value = ssid,
-                    onValueChange = { ssid = it },
-                    label = { Text("Camera SSID (DIRECT-...)") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
-                OutlinedTextField(
-                    value = password,
-                    onValueChange = { password = it },
-                    label = { Text("Wi-Fi Password") },
+                    value = ip,
+                    onValueChange = { ip = it },
+                    label = { Text("Camera IP (Default 192.168.122.1)") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
                 OutlinedButton(
-                    onClick = { onConnectWifi(ssid, password, ip, selectedMode) },
+                    onClick = {
+                        saveCameraPrefs()
+                        onDirectPtp(ip.trim(), selectedMode)
+                    },
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Join Wi-Fi & Connect")
+                    Text("Connect Directly to Camera IP")
                 }
             }
         }
