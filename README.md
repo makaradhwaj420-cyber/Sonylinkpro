@@ -2,7 +2,7 @@
 
 **Open-source, ultra-fast wireless camera controller, offline AI voice trigger, and raw PTP/IP file transfer app for Sony Alpha & ZV cameras.**
 
-[![Download Latest APK](https://img.shields.io/badge/Download-Latest%20APK%20(v20.0.0)-FF6D00?style=for-the-badge&logo=android&logoColor=white)](https://github.com/makaradhwaj420-cyber/Sonylinkpro/releases/latest)
+[![Download Latest APK](https://img.shields.io/badge/Download-Latest%20APK%20(v21.0.0)-FF6D00?style=for-the-badge&logo=android&logoColor=white)](https://github.com/makaradhwaj420-cyber/Sonylinkpro/releases/latest)
 
 ---
 
@@ -27,7 +27,7 @@
 
 ## Quick Setup Guide
 
-1. **Download & Install:** Grab `SonyLinkPro-v20.0.0.apk` from the [**Latest Release**](https://github.com/makaradhwaj420-cyber/Sonylinkpro/releases/latest) and allow *Install unknown apps* on Android.
+1. **Download & Install:** Grab `SonyLinkPro-v21.0.0.apk` from the [**Latest Release**](https://github.com/makaradhwaj420-cyber/Sonylinkpro/releases/latest) and allow *Install unknown apps* on Android.
 2. **Camera Wi-Fi:** On your Sony camera, enable **Smartphone Connect / Ctrl w/ Smartphone** and connect your phone to the camera's Wi-Fi (`192.168.122.1`).
 3. **Connect & Shoot:** Open **SonyLink Pro**, tap **Direct PTP Connect**, grant **Nearby Wi-Fi / Location / Microphone / Photos & Videos** permissions, and start shooting!
 

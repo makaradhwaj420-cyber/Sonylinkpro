@@ -39,20 +39,20 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Prepare Release APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk SonyLinkPro-v20.0.0.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk SonyLinkPro-v21.0.0.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: SonyLinkPro-v20-APK
-          path: SonyLinkPro-v20.0.0.apk
+          name: SonyLinkPro-v21-APK
+          path: SonyLinkPro-v21.0.0.apk
 
       - name: Publish Public GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v20.0.0
-          name: SonyLink Pro v20.0.0 (Public Release)
+          tag_name: v21.0.0
+          name: SonyLink Pro v21.0.0 (Public Release)
           body: |
-            **SonyLink Pro v20.0.0** — Ultra-fast wireless PTP/IP file transfer, Live View + Mode/Exposure control, and 100% offline "Hey Sony" AI voice trigger for Sony ZV-E10 & compatible Alpha cameras.
+            **SonyLink Pro v21.0.0** — Ultra-fast wireless PTP/IP file transfer, Live View + Mode/Exposure control, and 100% offline "Hey Sony" AI voice trigger for Sony ZV-E10 & compatible Alpha cameras.
             - Direct 1-click APK download below (no GitHub login required).
-          files: SonyLinkPro-v20.0.0.apk
+          files: SonyLinkPro-v21.0.0.apk
