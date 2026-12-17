@@ -29,7 +29,6 @@ import org.vosk.Model
 import org.vosk.Recognizer
 import org.vosk.android.StorageService
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -44,9 +43,11 @@ sealed class VoiceCommand {
 }
 
 /**
- * Far-Field 100% Offline AI Voice Engine (Vosk + Custom High-Gain AudioRecord + AGC + Soft Limiter).
- * Hears "Hey Sony" from 3–6 meters away, vibrates gently, pops up the Siri-style glowing orb,
- * plays a crystal wake chime + "How can I help you?" studio voice, and listens for the command.
+ * Far-Field 100% Offline AI Voice Engine (v19):
+ * - Custom AudioRecord + AGC + NoiseSuppressor + Far-Field Adaptive Pre-Amp (up to 3.6x)
+ * - DSP Speech-vs-Noise Gate (RMS + Zero-Crossing Rate) blocks breathing hiss & wire scratching
+ * - Strict full "hey sony" / "hi sony" wake stability check (no bare "sony" false triggers)
+ * - Post-command echo/trailing-word mute window prevents "stop video recording" from re-starting video
  */
 class HeySonyVoiceEngine(
     private val context: Context,
@@ -68,6 +69,7 @@ class HeySonyVoiceEngine(
     @Volatile private var wakeExpiresAtMs = 0L
     @Volatile private var lastTriggerMs = 0L
     @Volatile private var lastWakeChimeMs = 0L
+    @Volatile private var wakePartialStreak = 0
 
     private val _isListening = MutableStateFlow(false)
     val isListening: StateFlow<Boolean> = _isListening
@@ -84,13 +86,14 @@ class HeySonyVoiceEngine(
     private val _lastHeard = MutableStateFlow("Tap Mic (Offline AI — Say 'Hey Sony')")
     val lastHeard: StateFlow<String> = _lastHeard
 
-    // Focused grammar covering natural accents + far-field wake & camera commands
+    // Includes natural distractor fillers + [unk] so ambient hiss/breathing never gets forced into "hey sony"
     private val commandGrammar =
-        "[\"hey sony\", \"hi sony\", \"he sony\", \"sony\", " +
-            "\"click a photo\", \"click photo\", \"take a photo\", \"take photo\", \"capture\", \"photo\", \"cheese\", " +
-            "\"start video\", \"start recording\", \"start video recording\", \"record video\", \"video\", " +
-            "\"stop video\", \"stop recording\", \"stop\", " +
-            "\"zoom in\", \"zoom out\", \"cancel\", \"[unk]\"]"
+        "[\"hey sony\", \"hi sony\", " +
+            "\"click a photo\", \"click photo\", \"take a photo\", \"take photo\", \"capture photo\", " +
+            "\"start video\", \"start recording\", \"start video recording\", \"record video\", " +
+            "\"stop video\", \"stop recording\", \"stop video recording\", \"video off\", \"recording off\", \"stop\", " +
+            "\"zoom in\", \"zoom out\", \"cancel\", " +
+            "\"okay\", \"hello\", \"yes\", \"no\", \"um\", \"uh\", \"hmm\", \"the\", \"a\", \"[unk]\"]"
 
     fun startListening(continuous: Boolean = true) {
         if (_isListening.value) return
@@ -126,7 +129,6 @@ class HeySonyVoiceEngine(
                 AudioFormat.ENCODING_PCM_16BIT
             ).coerceAtLeast(4096)
 
-            // MediaRecorder.AudioSource.MIC avoids close-talk attenuation on Vivo/Android 14 phones
             val recorder = AudioRecord(
                 MediaRecorder.AudioSource.MIC,
                 sampleRate,
@@ -142,7 +144,6 @@ class HeySonyVoiceEngine(
                 return
             }
 
-            // Enable hardware Automatic Gain Control & Noise Suppressor when available
             runCatching {
                 if (AutomaticGainControl.isAvailable()) {
                     agc = AutomaticGainControl.create(recorder.audioSessionId)?.apply { enabled = true }
@@ -158,6 +159,7 @@ class HeySonyVoiceEngine(
             audioRecord = recorder
             recognizer = rec
             running = true
+            wakePartialStreak = 0
 
             recorder.startRecording()
             _isListening.value = true
@@ -166,51 +168,66 @@ class HeySonyVoiceEngine(
             captureThread = Thread({
                 val rawBuf = ShortArray(1600) // 100ms chunks at 16kHz
                 val boostedBuf = ShortArray(1600)
-                var adaptiveGain = 3.2f
+                val silenceBuf = ShortArray(1600) // all zeros for noise gate
+                var adaptiveGain = 2.4f
+                var speechHangoverFrames = 0
 
                 while (running) {
                     val read = recorder.read(rawBuf, 0, rawBuf.size)
                     if (read <= 0) continue
 
-                    // 1. Measure raw RMS for live Siri orb waveform + far-field adaptive gain
+                    // 1. Compute RMS energy AND Zero-Crossing Rate (ZCR)
+                    // Breathing hiss & fingernail wire scratching have high ZCR (> 0.27) or low energy.
                     var sumSq = 0.0
+                    var zeroCrossings = 0
                     for (i in 0 until read) {
                         val s = rawBuf[i].toDouble()
                         sumSq += s * s
+                        if (i > 0 && ((rawBuf[i] >= 0 && rawBuf[i - 1] < 0) || (rawBuf[i] < 0 && rawBuf[i - 1] >= 0))) {
+                            zeroCrossings++
+                        }
                     }
                     val rms = sqrt(sumSq / read).toFloat()
+                    val zcr = zeroCrossings.toFloat() / read.toFloat()
 
-                    // Smoothly target strong far-field level (~4600 RMS) with max 5.0x digital boost
-                    val desiredGain = if (rms > 65f) {
-                        (4600f / rms).coerceIn(1.2f, 5.0f)
-                    } else {
-                        3.5f
-                    }
-                    adaptiveGain = adaptiveGain * 0.85f + desiredGain * 0.15f
-
-                    // Apply adaptive boost + smooth tanh soft-limiter so loud speech never clips
-                    for (i in 0 until read) {
-                        val scaled = (rawBuf[i] * adaptiveGain) / 32768.0
-                        val limited = tanh(scaled * 1.15) * 32000.0
-                        boostedBuf[i] = limited.toInt().coerceIn(-32768, 32767).toShort()
+                    val isLikelyHumanSpeech = rms >= 155f && zcr in 0.015f..0.27f
+                    if (isLikelyHumanSpeech) {
+                        speechHangoverFrames = 4 // keep gate open ~400ms for smooth word endings
+                    } else if (speechHangoverFrames > 0) {
+                        speechHangoverFrames--
                     }
 
-                    // Visual amplitude (0.0 .. 1.0) for the glowing Siri orb waves
-                    val visualLevel = ((rms * adaptiveGain) / 9000f).coerceIn(0f, 1f)
-                    _voiceAmplitude.value = visualLevel
-
-                    // Echo guard: skip feeding Vosk while "How can I help you?" is speaking
                     val now = System.currentTimeMillis()
-                    if (now < muteRecognizerUntilMs) continue
+                    if (now < muteRecognizerUntilMs) {
+                        _voiceAmplitude.value = 0.12f
+                        continue
+                    }
 
-                    // Auto-close wake overlay if timeout expired
                     if (_isWakeActive.value && now > wakeExpiresAtMs) {
                         _isWakeActive.value = false
                     }
 
-                    val isFinal = rec.acceptWaveForm(boostedBuf, read)
+                    val frameToFeed: ShortArray
+                    if (speechHangoverFrames > 0) {
+                        val desiredGain = (4200f / rms.coerceAtLeast(155f)).coerceIn(1.1f, 3.6f)
+                        adaptiveGain = adaptiveGain * 0.85f + desiredGain * 0.15f
+                        for (i in 0 until read) {
+                            val scaled = (rawBuf[i] * adaptiveGain) / 32768.0
+                            val limited = tanh(scaled * 1.1) * 31500.0
+                            boostedBuf[i] = limited.toInt().coerceIn(-32768, 32767).toShort()
+                        }
+                        _voiceAmplitude.value = ((rms * adaptiveGain) / 9000f).coerceIn(0.08f, 1f)
+                        frameToFeed = boostedBuf
+                    } else {
+                        // Noise/breath/wire-scratch gated out -> feed clean silence so Vosk finalizes & ignores noise
+                        _voiceAmplitude.value = 0.06f
+                        frameToFeed = silenceBuf
+                    }
+
+                    val isFinal = rec.acceptWaveForm(frameToFeed, read)
                     if (isFinal) {
                         val text = extractField(rec.result, "text")
+                        wakePartialStreak = 0
                         if (text.isNotEmpty() && text != "[unk]") {
                             handleSpokenText(text, isPartial = false)
                         }
@@ -218,6 +235,8 @@ class HeySonyVoiceEngine(
                         val partial = extractField(rec.partialResult, "partial")
                         if (partial.isNotEmpty() && partial != "[unk]") {
                             handleSpokenText(partial, isPartial = true)
+                        } else {
+                            wakePartialStreak = 0
                         }
                     }
                 }
@@ -241,6 +260,7 @@ class HeySonyVoiceEngine(
         _isListening.value = false
         _isWakeActive.value = false
         _voiceAmplitude.value = 0f
+        wakePartialStreak = 0
         wakeTimeoutJob?.cancel()
         stopInternalAudio()
         _lastHeard.value = "Mic OFF (Tap to start Offline AI)"
@@ -273,61 +293,83 @@ class HeySonyVoiceEngine(
         return runCatching { JSONObject(json).optString(key, "").lowercase().trim() }.getOrDefault("")
     }
 
+    private fun hasStrictWakePhrase(text: String): Boolean {
+        return text.contains("hey sony") || text.contains("hi sony")
+    }
+
     private fun handleSpokenText(text: String, isPartial: Boolean) {
         val now = System.currentTimeMillis()
         _lastHeard.value = if (isPartial) "Hearing: $text" else "Heard: \"$text\""
 
-        val hasWake = text.contains("sony") || text.contains("hey sony") || text.contains("hi sony")
+        val hasWake = hasStrictWakePhrase(text)
         val cmd = parseCommand(text)
 
-        // Case 1: User said "Hey Sony" + command in one breath (e.g. "Hey Sony click a photo")
+        // Case 1: Full one-breath command ("Hey Sony click a photo", "Hey Sony stop video recording")
         if (hasWake && cmd != null) {
-            if (now - lastTriggerMs < 1600L) return
-            lastTriggerMs = now
-            triggerSoftVibration()
-            showWakeVisualForCommand(cmd)
-            onCommand(cmd)
-            runCatching { recognizer?.reset() }
+            // Wait for final result (or multi-word phrase) so "stop" doesn't split "stop video recording"
+            if (isPartial && text.endsWith("stop")) return
+            if (now - lastTriggerMs < 2400L) return
+            executeVoiceCommand(cmd, now)
             return
         }
 
-        // Case 2: User said "Hey Sony" alone -> Vibrate + Siri Popup + Chime + "How can I help you?"
-        if (hasWake && !_isWakeActive.value && (now - lastWakeChimeMs > 2200L)) {
+        // Case 2: Wake phrase alone ("Hey Sony") -> require Final OR 2 consecutive stable partials (200ms)
+        if (hasWake && !_isWakeActive.value && (now - lastWakeChimeMs > 2500L)) {
+            if (isPartial) {
+                wakePartialStreak++
+                if (wakePartialStreak < 2) return
+            }
+            wakePartialStreak = 0
             lastWakeChimeMs = now
             triggerWakeGreeting()
             runCatching { recognizer?.reset() }
             return
         }
 
-        // Case 3: Wake overlay is ALREADY active (within 8s after "How can I help you?") -> accept direct command!
+        // Case 3: Wake overlay is ALREADY active (user heard "How can I help you?") -> accept direct command!
         if (_isWakeActive.value && now <= wakeExpiresAtMs) {
             if (text.contains("cancel")) {
                 dismissWakeOverlay()
                 runCatching { recognizer?.reset() }
                 return
             }
-            if (cmd != null && (now - lastTriggerMs > 1500L)) {
-                lastTriggerMs = now
-                triggerSoftVibration()
-                showWakeVisualForCommand(cmd)
-                onCommand(cmd)
-                runCatching { recognizer?.reset() }
+            if (cmd != null && (now - lastTriggerMs > 2400L)) {
+                // On partial, wait for final if it's just single word "stop" so trailing "video recording" finishes cleanly
+                if (isPartial && text == "stop") return
+                executeVoiceCommand(cmd, now)
             }
         }
     }
 
-    private fun parseCommand(text: String): VoiceCommand? = when {
-        text.contains("photo") || text.contains("click") || text.contains("capture") || text.contains("cheese") ->
-            VoiceCommand.ClickPhoto
-        text.contains("stop") ->
-            VoiceCommand.StopVideo
-        text.contains("start") || text.contains("video") || text.contains("record") ->
-            VoiceCommand.StartVideo
-        text.contains("zoom in") ->
-            VoiceCommand.ZoomIn
-        text.contains("zoom out") ->
-            VoiceCommand.ZoomOut
-        else -> null
+    private fun executeVoiceCommand(cmd: VoiceCommand, now: Long) {
+        lastTriggerMs = now
+        // Mute recognizer for 1.3s after firing so trailing words (e.g. "video recording" after "stop") NEVER re-trigger!
+        muteRecognizerUntilMs = now + 1300L
+        wakePartialStreak = 0
+        triggerSoftVibration()
+        showWakeVisualForCommand(cmd)
+        onCommand(cmd)
+        runCatching { recognizer?.reset() }
+    }
+
+    private fun parseCommand(text: String): VoiceCommand? {
+        // Check STOP / OFF first so "stop video recording" or "video off" NEVER triggers StartVideo!
+        if (text.contains("stop") || text.contains("video off") || text.contains("recording off")) {
+            return VoiceCommand.StopVideo
+        }
+        if (text.contains("click a photo") || text.contains("click photo") ||
+            text.contains("take a photo") || text.contains("take photo") ||
+            text.contains("capture photo")
+        ) {
+            return VoiceCommand.ClickPhoto
+        }
+        // Require explicit "start" or "record video" (NEVER bare "video" or "recording")
+        if (text.contains("start video") || text.contains("start recording") || text.contains("record video")) {
+            return VoiceCommand.StartVideo
+        }
+        if (text.contains("zoom in")) return VoiceCommand.ZoomIn
+        if (text.contains("zoom out")) return VoiceCommand.ZoomOut
+        return null
     }
 
     private fun triggerWakeGreeting() {
@@ -335,8 +377,8 @@ class HeySonyVoiceEngine(
         _assistantPrompt.value = "How can I help you?"
         _isWakeActive.value = true
         val now = System.currentTimeMillis()
-        // Mute mic recognizer for ~1.25s while chime + "How can I help you?" plays
-        muteRecognizerUntilMs = now + 1250L
+        // Mute mic recognizer for ~1.3s while chime + "How can I help you?" plays
+        muteRecognizerUntilMs = now + 1300L
         wakeExpiresAtMs = now + 9500L
 
         scope.launch {
@@ -346,7 +388,7 @@ class HeySonyVoiceEngine(
 
         wakeTimeoutJob?.cancel()
         wakeTimeoutJob = scope.launch {
-            delay(1300L)
+            delay(1350L)
             if (_isWakeActive.value && _assistantPrompt.value == "How can I help you?") {
                 _assistantPrompt.value = "Listening... Say a command"
             }
@@ -384,7 +426,6 @@ class HeySonyVoiceEngine(
             }
             if (vibrator?.hasVibrator() == true) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    // Sleek soft double-tap wake pulse (22ms gentle, 42ms pause, 32ms crisp)
                     val timings = longArrayOf(0L, 22L, 42L, 32L)
                     val amps = intArrayOf(0, 90, 0, 145)
                     vibrator.vibrate(VibrationEffect.createWaveform(timings, amps, -1))

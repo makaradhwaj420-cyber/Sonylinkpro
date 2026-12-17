@@ -23,6 +23,9 @@ import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.thelensstory.sonylinkpro.model.ConnectionState
 import com.thelensstory.sonylinkpro.ui.MainViewModel
@@ -102,6 +105,29 @@ fun SonyLinkApp(vm: MainViewModel = viewModel(), onExitApp: () -> Unit = {}) {
     val isWakeActive by vm.voiceEngine.isWakeActive.collectAsState()
     val assistantPrompt by vm.voiceEngine.assistantPrompt.collectAsState()
     val voiceAmplitude by vm.voiceEngine.voiceAmplitude.collectAsState()
+
+    // Auto-OFF Hey Sony Mic when user switches to Connect or File Transfer tab
+    LaunchedEffect(selectedTab) {
+        if (selectedTab != 1 && vm.voiceEngine.isListening.value) {
+            vm.voiceEngine.stopListening()
+        }
+    }
+
+    // Auto-OFF Hey Sony Mic immediately when app goes to background or exits
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
+                if (vm.voiceEngine.isListening.value) {
+                    vm.voiceEngine.stopListening()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(statusBanner) {
