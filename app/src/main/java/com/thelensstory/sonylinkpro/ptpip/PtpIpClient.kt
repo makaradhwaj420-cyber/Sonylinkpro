@@ -494,9 +494,9 @@ class PtpIpClient {
                 val den = (value and 0xFFFFL).toInt()
                 when {
                     num <= 0 || den <= 0 -> "--"
-                    den == 1 -> "${num}""
+                    den == 1 -> "${num}\""
                     num == 1 -> "1/$den"
-                    else -> String.format("%.1f"", num.toDouble() / den.toDouble())
+                    else -> String.format("%.1f\"", num.toDouble() / den.toDouble())
                 }
             }
             PROP_EXPOSURE_COMP -> {
