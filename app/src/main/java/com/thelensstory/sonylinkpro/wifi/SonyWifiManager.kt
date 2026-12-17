@@ -41,7 +41,7 @@ class SonyWifiManager(private val context: Context) {
                 }
 
                 override fun onUnavailable() {
-                    onFailed("Camera Wi-Fi '$ssid' nahi mila.")
+                    onFailed("Camera Wi-Fi '$ssid' not found.")
                 }
             }
             activeCallback = callback

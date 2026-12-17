@@ -76,7 +76,7 @@ fun ConnectScreen(
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("One-Tap Connect", fontWeight = FontWeight.Bold, color = SonyOrange)
                 Text(
-                    "Connect hone ke baad Files tab par tap karte hi camera apne aap Wireless File Transfer mode par switch ho jayega!",
+                    "Once connected, tap the Files tab to automatically switch your Sony camera into Wireless File Transfer mode.",
                     fontSize = 12.sp,
                     color = Color(0xFFD1D5DB)
                 )

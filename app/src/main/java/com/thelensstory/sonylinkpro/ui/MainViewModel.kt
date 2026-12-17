@@ -83,7 +83,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
                 onFailure = { e ->
                     _connectionState.value = ConnectionState.Error(
-                        "Connect nahi hua: ${e.message ?: "Check Wi-Fi"}"
+                        "Connection failed: ${e.message ?: "Check camera Wi-Fi"}"
                     )
                 }
             )
@@ -217,6 +217,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleGrid() {
         _cameraSettings.value = _cameraSettings.value.copy(showGrid = !_cameraSettings.value.showGrid)
+    }
+
+    private var directSetJob: Job? = null
+
+    fun getPropertyOptions(propCode: Int): List<Pair<Long, String>> = ptpClient.getPropertyOptions(propCode)
+
+    fun setDirectProperty(propCode: Int, targetVal: Long, displayText: String) {
+        // Instant 0ms optimistic UI update so slider feels buttery smooth!
+        val cur = _cameraSettings.value
+        _cameraSettings.value = when (propCode) {
+            PtpIpClient.PROP_SHUTTER_SPEED -> cur.copy(shutterSpeed = displayText)
+            PtpIpClient.PROP_APERTURE -> cur.copy(aperture = displayText)
+            PtpIpClient.PROP_ISO -> cur.copy(iso = displayText)
+            PtpIpClient.PROP_EXPOSURE_COMP -> cur.copy(exposureComp = displayText)
+            PtpIpClient.PROP_WHITE_BALANCE -> cur.copy(whiteBalance = displayText)
+            PtpIpClient.PROP_FOCUS_MODE -> cur.copy(focusMode = displayText)
+            PtpIpClient.PROP_DRIVE_MODE -> cur.copy(driveMode = displayText)
+            PtpIpClient.PROP_METERING_MODE -> cur.copy(meteringMode = displayText)
+            PtpIpClient.PROP_DRO -> cur.copy(droMode = displayText)
+            PtpIpClient.PROP_FLASH_MODE -> cur.copy(flashMode = displayText)
+            PtpIpClient.PROP_FLASH_COMP -> cur.copy(flashComp = displayText)
+            PtpIpClient.PROP_COLOR_TEMP -> cur.copy(colorTemp = displayText)
+            PtpIpClient.PROP_FILE_FORMAT -> cur.copy(fileFormat = displayText)
+            PtpIpClient.PROP_IMAGE_SIZE -> cur.copy(imageSize = displayText)
+            PtpIpClient.PROP_ASPECT_RATIO -> cur.copy(aspectRatio = displayText)
+            PtpIpClient.PROP_PICTURE_EFFECT -> cur.copy(pictureEffect = displayText)
+            PtpIpClient.PROP_EXPOSURE_MODE -> cur.copy(shootingMode = displayText)
+            else -> cur
+        }
+        directSetJob?.cancel()
+        directSetJob = viewModelScope.launch {
+            delay(45)
+            ptpClient.setCameraSettingDirect(propCode, targetVal)
+            delay(120)
+            refreshCameraStatus()
+        }
     }
 
     fun stepProSetting(label: String, propCode: Int, delta: Int) {
@@ -407,7 +443,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         downloadJob?.cancel()
         _isScanning.value = false
         _transferProgress.value = TransferProgress(isTransferring = false)
-        _statusBanner.value = "File transfer / scan cancel kar diya gaya."
+        _statusBanner.value = "File transfer / scan cancelled."
     }
 
     fun cancelFileOperationsAndSwitchToLive() {
@@ -566,9 +602,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 _statusBanner.value = when {
-                    failedCount == 0 -> "$savedCount files phone me save ho gayi!"
-                    savedCount > 0 -> "$savedCount save hui, $failedCount fail ($lastError)"
-                    else -> "Transfer fail: $lastError"
+                    failedCount == 0 -> "Saved $savedCount files to your phone!"
+                    savedCount > 0 -> "Saved $savedCount files, $failedCount failed ($lastError)"
+                    else -> "Transfer failed: $lastError"
                 }
             } catch (t: Throwable) {
                 _statusBanner.value = "Transfer error: ${t.message ?: t.javaClass.simpleName}"

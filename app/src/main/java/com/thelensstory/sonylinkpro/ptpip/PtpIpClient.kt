@@ -469,6 +469,172 @@ class PtpIpClient {
         }
     }
 
+    fun formatPropValue(propCode: Int, value: Long): String {
+        return when (propCode) {
+            PROP_EXPOSURE_MODE -> when (value.toInt() and 0xFFFF) {
+                MODE_IAUTO -> "iAuto"
+                MODE_P -> "P"
+                MODE_A -> "A"
+                MODE_S -> "S"
+                MODE_M -> "M"
+                MODE_MOVIE_M -> "Movie"
+                MODE_SQ -> "S&Q"
+                else -> "Mode 0x${value.toString(16)}"
+            }
+            PROP_ISO -> {
+                val v = (value and 0xFFFFFFL).toInt()
+                if (v == 0xFFFFFF || v == 0) "AUTO" else v.toString()
+            }
+            PROP_APERTURE -> {
+                val f = value.toInt()
+                if (f > 0) String.format("F%.1f", f / 100.0) else "--"
+            }
+            PROP_SHUTTER_SPEED -> {
+                val num = ((value ushr 16) and 0xFFFFL).toInt()
+                val den = (value and 0xFFFFL).toInt()
+                when {
+                    num <= 0 || den <= 0 -> "--"
+                    den == 1 -> "${num}""
+                    num == 1 -> "1/$den"
+                    else -> String.format("%.1f"", num.toDouble() / den.toDouble())
+                }
+            }
+            PROP_EXPOSURE_COMP -> {
+                val ev = value.toShort().toInt()
+                String.format("%+.1f", ev / 1000.0)
+            }
+            PROP_WHITE_BALANCE -> when (value.toInt()) {
+                0x0002 -> "AWB"
+                0x0004 -> "Daylight"
+                0x8011 -> "Shade"
+                0x8010 -> "Cloudy"
+                0x0006 -> "Tungsten"
+                0x0007 -> "Flash"
+                0x8012 -> "Kelvin"
+                else -> "WB"
+            }
+            PROP_FOCUS_MODE -> when (value.toInt()) {
+                0x0001 -> "MF"
+                0x0002 -> "AF-S"
+                0x8004 -> "AF-C"
+                0x8005 -> "AF-A"
+                0x8006 -> "DMF"
+                else -> "AF"
+            }
+            PROP_DRIVE_MODE -> when (value.toInt()) {
+                0x0001 -> "Single"
+                0x0002 -> "Cont. Hi"
+                0x8012 -> "Cont. Lo"
+                0x8015 -> "Cont. Mid"
+                0x8010 -> "Cont. Hi+"
+                0x8004 -> "Self 10s"
+                0x8005 -> "Self 2s"
+                else -> "Drive 0x${value.toString(16)}"
+            }
+            PROP_METERING_MODE -> when (value.toInt()) {
+                0x0001 -> "Multi"
+                0x0002 -> "Center"
+                0x0003 -> "Spot"
+                0x8003 -> "Entire Avg"
+                0x8004 -> "Highlight"
+                else -> "Meter"
+            }
+            PROP_DRO -> when (value.toInt()) {
+                0x0001 -> "OFF"
+                0x001F -> "DRO Auto"
+                0x0011 -> "DRO Lv1"
+                0x0012 -> "DRO Lv2"
+                0x0013 -> "DRO Lv3"
+                0x0014 -> "DRO Lv4"
+                0x0015 -> "DRO Lv5"
+                0x0020 -> "HDR Auto"
+                else -> "DRO 0x${value.toString(16)}"
+            }
+            PROP_FLASH_MODE -> when (value.toInt()) {
+                0x0000 -> "Off"
+                0x0001 -> "Auto"
+                0x0003 -> "Fill-Flash"
+                0x8003 -> "Slow Sync"
+                0x8032 -> "Rear Sync"
+                else -> "Flash"
+            }
+            PROP_FLASH_COMP -> {
+                val fc = value.toShort().toInt()
+                String.format("%+.1f EV", fc / 1000.0)
+            }
+            PROP_COLOR_TEMP -> "${value.toInt()}K"
+            PROP_FILE_FORMAT -> when (value.toInt()) {
+                0x0002 -> "JPEG Std"
+                0x0003 -> "JPEG Fine"
+                0x0004 -> "JPEG X.Fine"
+                0x0010 -> "RAW"
+                0x0012 -> "RAW+Std"
+                0x0013 -> "RAW+Fine"
+                0x0014 -> "RAW+X.Fine"
+                else -> "Fmt 0x${value.toString(16)}"
+            }
+            PROP_IMAGE_SIZE -> when (value.toInt()) {
+                1 -> "L: 24M"
+                2 -> "M: 12M"
+                3 -> "S: 6M"
+                else -> "Size $value"
+            }
+            PROP_ASPECT_RATIO -> when (value.toInt()) {
+                1 -> "3:2"
+                2 -> "16:9"
+                3 -> "4:3"
+                4 -> "1:1"
+                else -> "Aspect $value"
+            }
+            PROP_PICTURE_EFFECT -> if (value.toInt() == 0x8000 || value.toInt() == 0) "Off" else "FX 0x${value.toString(16)}"
+            else -> value.toString()
+        }
+    }
+
+    fun getPropertyOptions(propCode: Int): List<Pair<Long, String>> {
+        val list = propEnumLists[propCode] ?: return emptyList()
+        return list.map { v -> v to formatPropValue(propCode, v) }
+    }
+
+    suspend fun setCameraSettingDirect(propCode: Int, targetVal: Long): Result<Unit> = withContext(Dispatchers.IO) {
+        if (!isConnected) return@withContext Result.failure(Exception("Not connected"))
+        ioMutex.withLock {
+            try {
+                val vSize = propValueSizes[propCode] ?: when (propCode) {
+                    PROP_APERTURE, PROP_EXPOSURE_COMP, PROP_EXPOSURE_MODE, PROP_WHITE_BALANCE,
+                    PROP_FOCUS_MODE, PROP_DRIVE_MODE, PROP_METERING_MODE, PROP_FLASH_MODE,
+                    PROP_FLASH_COMP, PROP_DRO, PROP_COLOR_TEMP, PROP_FILE_FORMAT, PROP_PICTURE_EFFECT -> 2
+                    PROP_IMAGE_SIZE, PROP_ASPECT_RATIO -> 1
+                    else -> 4
+                }
+                val payload = valueToLE(targetVal, vSize)
+                val resp = sendCommandWithData(OP_SONY_SET_EXT_PROP_VALUE, intArrayOf(propCode), payload)
+                if (resp.responseCode == RESP_OK) {
+                    propCurrentVals[propCode] = targetVal
+                    return@withContext Result.success(Unit)
+                }
+                // Fallback: step delta via OP_SONY_CONTROL_DEVICE if camera prefers stepping
+                val enums = propEnumLists[propCode]
+                val cur = propCurrentVals[propCode]
+                if (enums != null && cur != null) {
+                    val curIdx = enums.indexOf(cur)
+                    val targetIdx = enums.indexOf(targetVal)
+                    if (curIdx >= 0 && targetIdx >= 0 && curIdx != targetIdx) {
+                        val delta = (targetIdx - curIdx).coerceIn(-20, 20)
+                        val stepResp = sendCommandWithData(OP_SONY_CONTROL_DEVICE, intArrayOf(propCode), shortToLE(delta))
+                        if (stepResp.responseCode == RESP_OK) {
+                            propCurrentVals[propCode] = targetVal
+                            return@withContext Result.success(Unit)
+                        }
+                    }
+                }
+                Result.failure(Exception("Setting rejected (0x${resp.responseCode.toString(16)})"))
+            } catch (e: Exception) {
+                Result.failure(Exception(e.message ?: e.javaClass.simpleName))
+            }
+        }
+    }
+
     suspend fun setShootingMode(modeCode: Int): Result<Unit> = withContext(Dispatchers.IO) {
         if (!isConnected) return@withContext Result.failure(Exception("Not connected"))
         ioMutex.withLock {
@@ -876,7 +1042,7 @@ class PtpIpClient {
         onBatchLoaded: (List<CameraFile>) -> Unit = {}
     ): Result<List<CameraFile>> =
         withContext(Dispatchers.IO) {
-            if (!isConnected) return@withContext Result.failure(Exception("Camera connected nahi hai"))
+            if (!isConnected) return@withContext Result.failure(Exception("Camera is not connected"))
             ioMutex.withLock {
                 try {
                     cancelScanRequested = false
@@ -926,7 +1092,7 @@ class PtpIpClient {
 
                     if (handles.isEmpty()) {
                         return@withContext Result.failure(
-                            Exception("SD card files nahi mili (storages=${storageIds.map { "0x" + it.toString(16) }}). Camera Smartphone Connect / Send to Smartphone Wi-Fi par hona chahiye.")
+                            Exception("No SD card files found (storages=${storageIds.map { "0x" + it.toString(16) }}). Ensure camera is on Smartphone Connect Wi-Fi.")
                         )
                     }
 

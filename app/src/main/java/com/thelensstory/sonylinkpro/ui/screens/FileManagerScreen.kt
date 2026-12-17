@@ -206,7 +206,7 @@ fun FileManagerScreen(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "Neeche button dabate hi camera apne aap Wireless Data Transfer mode me chala jayega aur saari photos, videos aur RAW files live load hone lagengi.",
+                    text = "Tap the button below to switch your camera into Wireless Data Transfer mode and load all SD card photos, videos, and RAW files live.",
                     color = Color(0xFF9CA3AF),
                     fontSize = 13.sp
                 )

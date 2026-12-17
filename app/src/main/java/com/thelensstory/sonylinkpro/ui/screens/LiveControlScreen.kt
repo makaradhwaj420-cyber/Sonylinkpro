@@ -6,7 +6,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -15,12 +14,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowLeft
+import androidx.compose.material.icons.filled.ArrowRight
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FiberManualRecord
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.MicOff
+import androidx.compose.material.icons.filled.ScreenRotation
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.*
@@ -31,10 +33,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,7 +48,6 @@ import com.thelensstory.sonylinkpro.ui.MechanicalTickSound
 import com.thelensstory.sonylinkpro.ui.theme.CardDark
 import com.thelensstory.sonylinkpro.ui.theme.RecRed
 import com.thelensstory.sonylinkpro.ui.theme.SonyOrange
-import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private data class FnTileItem(
@@ -55,7 +56,9 @@ private data class FnTileItem(
     val value: String,
     val fullTitle: String,
     val description: String,
-    val isAction: Boolean = false
+    val propCode: Int,
+    val isAction: Boolean = false,
+    val isContinuousSlider: Boolean = false
 )
 
 private data class CustomActionOption(
@@ -65,12 +68,13 @@ private data class CustomActionOption(
     val ctrlCode: Int
 )
 
-private data class MenuSlideOption(
+private data class MenuOptionItem(
     val id: Int,
     val title: String,
     val desc: String,
     val value: String,
-    val propCode: Int
+    val propCode: Int,
+    val isSlider: Boolean = false
 )
 
 private val SonyMenuRed = Color(0xFFB71C1C)
@@ -95,6 +99,8 @@ fun LiveControlScreen(
     onToggleAutoSave: () -> Unit,
     onToggleGrid: () -> Unit,
     onStepProSetting: (String, Int, Int) -> Unit,
+    onGetPropOptions: (Int) -> List<Pair<Long, String>>,
+    onSetDirectProp: (Int, Long, String) -> Unit,
     onTriggerProAction: (String, Int) -> Unit,
     onZoomSpeed: (Int) -> Unit,
     onPulseZoom: (Int, Long) -> Unit,
@@ -102,31 +108,36 @@ fun LiveControlScreen(
 ) {
     // 0 = Full HUD + Grid, 1 = Full HUD (No Grid), 2 = Clean View
     var dispMode by remember { mutableIntStateOf(if (settings.showGrid) 0 else 1) }
-    // null = hidden, 0 = Shutter (Tv), 1 = Aperture (Av), 2 = EV Comp, 3 = ISO, 4 = Zoom (W-T)
+    // Live View display rotation (0, 90, 180, 270 degrees)
+    var liveRotation by remember { mutableIntStateOf(0) }
+    // null = hidden, 0 = Shutter (Tv), 1 = Aperture (IRIS), 2 = EV Comp, 3 = ISO, 4 = Power Zoom
     var activeSliderPanel by remember { mutableStateOf<Int?>(null) }
-    var currentZoomPreset by remember { mutableIntStateOf(1) } // 1 = 1x, 2 = 2x, 3 = 3x, 4 = 4x
+    var currentZoomPreset by remember { mutableIntStateOf(1) }
 
     var showFnOverlay by remember { mutableStateOf(false) }
     var selectedFnIndex by remember { mutableIntStateOf(0) }
     var showSonyMenu by remember { mutableStateOf(false) }
     var menuTab by remember { mutableIntStateOf(0) }
-    var activeMenuSlideId by remember { mutableStateOf<Int?>(null) }
+    var activeMenuItemId by remember { mutableStateOf<Int?>(null) }
     var showModePicker by remember { mutableStateOf(false) }
     var showButtonGuide by remember { mutableStateOf(false) }
+    var guideLang by remember { mutableStateOf("EN") }
+
     val tickSound = remember { MechanicalTickSound() }
+    val haptic = LocalHapticFeedback.current
     DisposableEffect(Unit) {
         onDispose { tickSound.release() }
     }
 
     val customOptions = remember {
         listOf(
-            CustomActionOption("af_on", "AF-ON", "Half-shutter autofocus lock karta hai", PtpIpClient.CTRL_AF_ON),
-            CustomActionOption("focus_mag", "Focus Mag", "Manual focus check ke liye screen zoom karta hai", PtpIpClient.CTRL_FOCUS_MAG),
-            CustomActionOption("ae_lock", "AE Lock", "Exposure (brightness) lock karta hai", PtpIpClient.CTRL_AE_LOCK),
-            CustomActionOption("awb_lock", "AWB Lock", "White Balance color tone lock karta hai", PtpIpClient.CTRL_AWB_LOCK),
-            CustomActionOption("mf_near", "MF Near", "Manual focus ko paas laata hai", PtpIpClient.CTRL_MF_NEAR),
-            CustomActionOption("mf_far", "MF Far", "Manual focus ko door le jaata hai", PtpIpClient.CTRL_MF_FAR),
-            CustomActionOption("grid", "Grid", "Rule-of-Thirds square grid ON/OFF karta hai", -1)
+            CustomActionOption("af_on", "AF-ON", "Triggers half-shutter autofocus lock", PtpIpClient.CTRL_AF_ON),
+            CustomActionOption("focus_mag", "Focus Mag", "Zooms display for critical manual focus check", PtpIpClient.CTRL_FOCUS_MAG),
+            CustomActionOption("ae_lock", "AE Lock", "Locks current exposure brightness", PtpIpClient.CTRL_AE_LOCK),
+            CustomActionOption("awb_lock", "AWB Lock", "Locks current White Balance color temperature", PtpIpClient.CTRL_AWB_LOCK),
+            CustomActionOption("mf_near", "MF Near", "Steps manual focus closer", PtpIpClient.CTRL_MF_NEAR),
+            CustomActionOption("mf_far", "MF Far", "Steps manual focus farther", PtpIpClient.CTRL_MF_FAR),
+            CustomActionOption("grid", "Grid", "Toggles Rule-of-Thirds composition grid", -1)
         )
     }
     var selectedC1Index by remember { mutableIntStateOf(0) }
@@ -134,83 +145,62 @@ fun LiveControlScreen(
 
     val modeOptions = remember {
         listOf(
-            Triple("M", PtpIpClient.MODE_M, "Manual Exposure — Shutter, Aperture, ISO sab aapke control me"),
-            Triple("A", PtpIpClient.MODE_A, "Aperture Priority — Background blur (F-stop) set karein"),
-            Triple("S", PtpIpClient.MODE_S, "Shutter Priority — Motion freeze ya blur ke liye"),
-            Triple("P", PtpIpClient.MODE_P, "Program Auto — Camera exposure set kare, baaki aapka control"),
-            Triple("iAuto", PtpIpClient.MODE_IAUTO, "Intelligent Auto — Camera khud best scene detect kare"),
-            Triple("Movie", PtpIpClient.MODE_MOVIE_M, "Movie Mode — Video shooting ke liye dedicated mode"),
-            Triple("S&Q", PtpIpClient.MODE_SQ, "Slow & Quick Motion — Slow-mo / Fast-mo video mode")
+            Triple("M", PtpIpClient.MODE_M, "Manual Exposure — Full control over Shutter, Aperture, and ISO"),
+            Triple("A", PtpIpClient.MODE_A, "Aperture Priority — Set F-stop for background blur (bokeh)"),
+            Triple("S", PtpIpClient.MODE_S, "Shutter Priority — Control motion freeze or cinematic blur"),
+            Triple("P", PtpIpClient.MODE_P, "Program Auto — Automatic exposure with manual overrides"),
+            Triple("iAuto", PtpIpClient.MODE_IAUTO, "Intelligent Auto — Automatic scene recognition"),
+            Triple("Movie", PtpIpClient.MODE_MOVIE_M, "Movie Mode — Dedicated video recording mode"),
+            Triple("S&Q", PtpIpClient.MODE_SQ, "Slow & Quick Motion — Slow-motion / fast-motion video")
         )
     }
 
     val wbOptions = remember {
         listOf(
-            "AWB" to 0x0002,
-            "Daylight" to 0x0004,
-            "Cloudy" to 0x8010,
-            "Shade" to 0x8011,
-            "Tungsten" to 0x0006
+            0x0002L to "AWB",
+            0x0004L to "Daylight",
+            0x8011L to "Shade",
+            0x8010L to "Cloudy",
+            0x0006L to "Tungsten",
+            0x0007L to "Flash",
+            0x8012L to "Kelvin"
         )
     }
 
     val fnTiles = listOf(
-        FnTileItem(0, "Drive", settings.driveMode, "Drive Mode", "Single shot, Continuous burst ya Self-timer"),
-        FnTileItem(1, "Focus", settings.focusMode, "Focus Mode", "AF-C, AF-S, AF-A, DMF ya Manual Focus"),
-        FnTileItem(2, "Mag", "Zoom", "Focus Magnifier", "Sharp focus check karne ke liye zoom trigger", isAction = true),
-        FnTileItem(3, "EV", settings.exposureComp, "Exposure Comp.", "Photo/Video brightness +/- EV adjust"),
-        FnTileItem(4, "ISO", settings.iso, "ISO Sensitivity", "Low-light brightness (ISO AUTO ya manual)"),
-        FnTileItem(5, "Meter", settings.meteringMode, "Metering Mode", "Multi, Center ya Spot light metering"),
-        FnTileItem(6, "Flash", settings.flashMode, "Flash Mode", "Fill-flash, Slow Sync, Rear Sync ya Off"),
-        FnTileItem(7, "Kelvin", settings.colorTemp, "Color Temp (K)", "Warm ya Cool custom Kelvin White Balance"),
-        FnTileItem(8, "WB", settings.whiteBalance, "White Balance", "AWB, Daylight, Shade, Cloudy, Tungsten"),
-        FnTileItem(9, "DRO", settings.droMode, "DRO / Auto HDR", "Shadow aur highlight dynamic range balance"),
-        FnTileItem(10, "Effect", settings.pictureEffect, "Picture Effect", "In-camera creative color/filter effects"),
-        FnTileItem(11, "Mode", settings.shootingMode, "Shoot Mode", "M, A, S, P, iAuto, Movie aur S&Q switch")
+        FnTileItem(0, "Drive", settings.driveMode, "Drive Mode", "Single shot, Continuous burst, or Self-timer", PtpIpClient.PROP_DRIVE_MODE),
+        FnTileItem(1, "Focus", settings.focusMode, "Focus Mode", "AF-C, AF-S, AF-A, DMF, or Manual Focus", PtpIpClient.PROP_FOCUS_MODE),
+        FnTileItem(2, "Mag", "Zoom", "Focus Magnifier", "Zooms Live View to verify sharp focus", -1, isAction = true),
+        FnTileItem(3, "EV", settings.exposureComp, "Exposure Comp.", "Adjust exposure brightness (+/- EV)", PtpIpClient.PROP_EXPOSURE_COMP, isContinuousSlider = true),
+        FnTileItem(4, "ISO", settings.iso, "ISO Sensitivity", "Sensor sensitivity (ISO AUTO or manual)", PtpIpClient.PROP_ISO, isContinuousSlider = true),
+        FnTileItem(5, "Meter", settings.meteringMode, "Metering Mode", "Multi, Center, Spot, or Highlight metering", PtpIpClient.PROP_METERING_MODE),
+        FnTileItem(6, "Flash", settings.flashMode, "Flash Mode", "Fill-Flash, Slow Sync, Rear Sync, or Off", PtpIpClient.PROP_FLASH_MODE),
+        FnTileItem(7, "Kelvin", settings.colorTemp, "Color Temp (K)", "Custom Kelvin White Balance (warm/cool)", PtpIpClient.PROP_COLOR_TEMP, isContinuousSlider = true),
+        FnTileItem(8, "WB", settings.whiteBalance, "White Balance", "AWB, Daylight, Shade, Cloudy, Tungsten, Kelvin", PtpIpClient.PROP_WHITE_BALANCE),
+        FnTileItem(9, "DRO", settings.droMode, "D-Range Optimizer", "Shadow & highlight dynamic range / Auto HDR", PtpIpClient.PROP_DRO),
+        FnTileItem(10, "Effect", settings.pictureEffect, "Picture Effect", "In-camera creative color effects", PtpIpClient.PROP_PICTURE_EFFECT),
+        FnTileItem(11, "Mode", settings.shootingMode, "Shoot Mode", "Switch between M, A, S, P, iAuto, Movie, and S&Q", PtpIpClient.PROP_EXPOSURE_MODE)
     )
 
-    val menuSlideItems = listOf(
-        MenuSlideOption(0, "File Format", "RAW / JPEG quality", settings.fileFormat, PtpIpClient.PROP_FILE_FORMAT),
-        MenuSlideOption(1, "JPEG Image Size", "L:24M / M:12M / S:6M", settings.imageSize, PtpIpClient.PROP_IMAGE_SIZE),
-        MenuSlideOption(2, "Aspect Ratio", "3:2 / 16:9 / 1:1", settings.aspectRatio, PtpIpClient.PROP_ASPECT_RATIO),
-        MenuSlideOption(3, "Drive Mode", "Single / Continuous / Timer", settings.driveMode, PtpIpClient.PROP_DRIVE_MODE),
-        MenuSlideOption(4, "Focus Mode", "AF-C / AF-S / AF-A / DMF / MF", settings.focusMode, PtpIpClient.PROP_FOCUS_MODE),
-        MenuSlideOption(5, "Exposure Comp.", "Brightness +/- EV", settings.exposureComp, PtpIpClient.PROP_EXPOSURE_COMP),
-        MenuSlideOption(6, "Metering Mode", "Multi / Center / Spot", settings.meteringMode, PtpIpClient.PROP_METERING_MODE),
-        MenuSlideOption(7, "DRO / Auto HDR", "Shadow-Highlight dynamic range", settings.droMode, PtpIpClient.PROP_DRO),
-        MenuSlideOption(8, "Kelvin Color Temp", "Custom warm/cool WB (K)", settings.colorTemp, PtpIpClient.PROP_COLOR_TEMP),
-        MenuSlideOption(9, "Picture Effect", "Creative camera color filters", settings.pictureEffect, PtpIpClient.PROP_PICTURE_EFFECT),
-        MenuSlideOption(10, "Flash Mode", "Fill / Slow / Rear / Off", settings.flashMode, PtpIpClient.PROP_FLASH_MODE),
-        MenuSlideOption(11, "Flash Comp.", "Flash power +/- EV", settings.flashComp, PtpIpClient.PROP_FLASH_COMP)
+    val menuItems = listOf(
+        MenuOptionItem(0, "File Format", "RAW / JPEG quality", settings.fileFormat, PtpIpClient.PROP_FILE_FORMAT),
+        MenuOptionItem(1, "JPEG Image Size", "L: 24M / M: 12M / S: 6M", settings.imageSize, PtpIpClient.PROP_IMAGE_SIZE),
+        MenuOptionItem(2, "Aspect Ratio", "3:2 / 16:9 / 4:3 / 1:1", settings.aspectRatio, PtpIpClient.PROP_ASPECT_RATIO),
+        MenuOptionItem(3, "Drive Mode", "Single / Continuous / Self-Timer", settings.driveMode, PtpIpClient.PROP_DRIVE_MODE),
+        MenuOptionItem(4, "Focus Mode", "AF-C / AF-S / AF-A / DMF / MF", settings.focusMode, PtpIpClient.PROP_FOCUS_MODE),
+        MenuOptionItem(5, "Exposure Comp.", "Exposure brightness +/- EV", settings.exposureComp, PtpIpClient.PROP_EXPOSURE_COMP, isSlider = true),
+        MenuOptionItem(6, "Metering Mode", "Multi / Center / Spot", settings.meteringMode, PtpIpClient.PROP_METERING_MODE),
+        MenuOptionItem(7, "D-Range Optimizer", "DRO Auto / Lv1-5 / Auto HDR", settings.droMode, PtpIpClient.PROP_DRO),
+        MenuOptionItem(8, "White Balance", "AWB / Daylight / Shade / Cloudy / Kelvin", settings.whiteBalance, PtpIpClient.PROP_WHITE_BALANCE),
+        MenuOptionItem(9, "Kelvin Color Temp", "Fine-tune color temperature (K)", settings.colorTemp, PtpIpClient.PROP_COLOR_TEMP, isSlider = true),
+        MenuOptionItem(10, "Picture Effect", "Creative color filter effects", settings.pictureEffect, PtpIpClient.PROP_PICTURE_EFFECT),
+        MenuOptionItem(11, "Flash Mode", "Fill-Flash / Slow Sync / Rear Sync", settings.flashMode, PtpIpClient.PROP_FLASH_MODE),
+        MenuOptionItem(12, "Flash Comp.", "Flash output compensation +/- EV", settings.flashComp, PtpIpClient.PROP_FLASH_COMP, isSlider = true)
     )
-
-    fun stepFnTile(tileIndex: Int, delta: Int) {
-        when (tileIndex) {
-            0 -> onStepProSetting("Drive Mode", PtpIpClient.PROP_DRIVE_MODE, delta)
-            1 -> onStepProSetting("Focus Mode", PtpIpClient.PROP_FOCUS_MODE, delta)
-            2 -> onTriggerProAction("Focus Mag", PtpIpClient.CTRL_FOCUS_MAG)
-            3 -> onStepProSetting("EV", PtpIpClient.PROP_EXPOSURE_COMP, delta)
-            4 -> onStepIso(delta)
-            5 -> onStepProSetting("Metering", PtpIpClient.PROP_METERING_MODE, delta)
-            6 -> onStepProSetting("Flash Mode", PtpIpClient.PROP_FLASH_MODE, delta)
-            7 -> onStepProSetting("Kelvin WB", PtpIpClient.PROP_COLOR_TEMP, delta)
-            8 -> {
-                val curIdx = wbOptions.indexOfFirst { it.first.equals(settings.whiteBalance, ignoreCase = true) }
-                val nextIdx = ((if (curIdx < 0) 0 else curIdx) + delta + wbOptions.size) % wbOptions.size
-                onSetWb(wbOptions[nextIdx].first, wbOptions[nextIdx].second)
-            }
-            9 -> onStepProSetting("DRO / HDR", PtpIpClient.PROP_DRO, delta)
-            10 -> onStepProSetting("Pic Effect", PtpIpClient.PROP_PICTURE_EFFECT, delta)
-            11 -> {
-                val curIdx = modeOptions.indexOfFirst { it.first.equals(settings.shootingMode, ignoreCase = true) }
-                val nextIdx = ((if (curIdx < 0) 0 else curIdx) + delta + modeOptions.size) % modeOptions.size
-                onSetMode(modeOptions[nextIdx].first, modeOptions[nextIdx].second)
-            }
-        }
-    }
 
     fun selectZoomPreset(targetPreset: Int) {
         tickSound.playTick()
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         if (targetPreset == 1) {
             currentZoomPreset = 1
             onPulseZoom(-7, 2000L)
@@ -233,7 +223,7 @@ fun LiveControlScreen(
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         // ============================================================
-        // 1. SONY ZV-E10 AUTHENTIC CAMERA DISPLAY MONITOR (LIVE VIEW)
+        // 1. SONY ZV-E10 LIVE VIEW MONITOR
         // ============================================================
         Box(
             modifier = Modifier
@@ -247,19 +237,21 @@ fun LiveControlScreen(
             if (liveFrame != null) {
                 Image(
                     bitmap = liveFrame.asImageBitmap(),
-                    contentDescription = "Sony ZV-E10 Live View",
-                    modifier = Modifier.fillMaxSize(),
+                    contentDescription = "Sony Live View",
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { rotationZ = liveRotation.toFloat() },
                     contentScale = ContentScale.Fit
                 )
             } else {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text("Sony ZV-E10 Live View waiting...", color = Color(0xFF9CA3AF), fontSize = 13.sp)
+                    Text("Waiting for Sony camera Live View...", color = Color(0xFF9CA3AF), fontSize = 13.sp)
                     Spacer(Modifier.height(4.dp))
                     Text(settings.liveViewDebug, color = SonyOrange, fontSize = 11.sp)
                 }
             }
 
-            // Square Grid + Center Focus Frame (DISP Mode 0)
+            // Composition Grid + Center Focus Frame (DISP Mode 0)
             if (dispMode == 0 && liveFrame != null) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     val gridColor = Color(0x44FFFFFF)
@@ -285,7 +277,7 @@ fun LiveControlScreen(
                 }
             }
 
-            // TOP SONY CAMERA HUD BAR
+            // TOP SONY HUD BAR + ROTATE SCREEN BUTTON
             if (dispMode != 2) {
                 Row(
                     modifier = Modifier
@@ -296,10 +288,7 @@ fun LiveControlScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
@@ -319,7 +308,7 @@ fun LiveControlScreen(
                         }
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                         HudBadge(settings.aspectRatio)
                         HudBadge(settings.imageSize)
                         HudBadge(settings.fileFormat)
@@ -327,6 +316,20 @@ fun LiveControlScreen(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // Rotate Live View Button (0 -> 90 -> 180 -> 270)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (liveRotation != 0) SonyOrange else Color(0xFF2A303D))
+                                .clickable {
+                                    tickSound.playTick()
+                                    liveRotation = (liveRotation + 90) % 360
+                                }
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                        ) {
+                            Icon(Icons.Default.ScreenRotation, contentDescription = "Rotate Display", tint = Color.White, modifier = Modifier.size(13.dp))
+                        }
+
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(4.dp))
@@ -354,29 +357,60 @@ fun LiveControlScreen(
                         )
                     }
                 }
-            } else if (settings.isRecording) {
-                Row(
+            } else {
+                // Clean Mode: only show REC dot (if recording) and Rotate icon
+                if (settings.isRecording) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                            .background(SonyHudBg, RoundedCornerShape(6.dp))
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(RecRed))
+                        Text("REC", color = RecRed, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    }
+                }
+                Box(
                     modifier = Modifier
-                        .align(Alignment.TopStart)
+                        .align(Alignment.TopEnd)
                         .padding(8.dp)
-                        .background(SonyHudBg, RoundedCornerShape(6.dp))
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(SonyHudBg)
+                        .clickable {
+                            tickSound.playTick()
+                            liveRotation = (liveRotation + 90) % 360
+                        }
+                        .padding(6.dp)
                 ) {
-                    Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(RecRed))
-                    Text("REC", color = RecRed, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    Icon(Icons.Default.ScreenRotation, contentDescription = "Rotate Display", tint = Color.White, modifier = Modifier.size(16.dp))
                 }
             }
 
-            // BOTTOM SONY EXPOSURE BAR OR 2x6 Fn OVERLAY WITH TOUCH-SLIDE BAR!
+            // BOTTOM OVERLAY: 2x6 Fn MENU OR EXPOSURE READOUT BAR
             if (showFnOverlay) {
                 val activeTile = fnTiles[selectedFnIndex]
+                val liveOptions = remember(activeTile.propCode, showFnOverlay, settings) {
+                    when {
+                        activeTile.propCode == PtpIpClient.PROP_WHITE_BALANCE -> {
+                            val camOpts = onGetPropOptions(activeTile.propCode)
+                            if (camOpts.isNotEmpty()) camOpts else wbOptions
+                        }
+                        activeTile.propCode == PtpIpClient.PROP_EXPOSURE_MODE -> {
+                            modeOptions.map { it.second.toLong() to it.first }
+                        }
+                        activeTile.propCode > 0 -> onGetPropOptions(activeTile.propCode)
+                        else -> emptyList()
+                    }
+                }
+
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .background(Color(0xEB0B0D12))
+                        .background(Color(0xEE0B0D12))
                         .padding(6.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
@@ -396,35 +430,85 @@ fun LiveControlScreen(
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         fnTiles.subList(0, 6).forEach { tile ->
-                            FnGridCell(tile, selectedFnIndex == tile.id, { selectedFnIndex = tile.id }, Modifier.weight(1f))
+                            FnGridCell(tile, selectedFnIndex == tile.id, {
+                                tickSound.playTick()
+                                selectedFnIndex = tile.id
+                            }, Modifier.weight(1f))
                         }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                         fnTiles.subList(6, 12).forEach { tile ->
-                            FnGridCell(tile, selectedFnIndex == tile.id, { selectedFnIndex = tile.id }, Modifier.weight(1f))
+                            FnGridCell(tile, selectedFnIndex == tile.id, {
+                                tickSound.playTick()
+                                selectedFnIndex = tile.id
+                            }, Modifier.weight(1f))
                         }
                     }
 
+                    // Instant Direct Control for selected Fn tile:
+                    // Action -> Trigger button | Continuous -> Direct Live Slider | Discrete -> Tappable Option Pills!
                     if (activeTile.isAction) {
                         Button(
-                            onClick = { stepFnTile(activeTile.id, 1) },
+                            onClick = {
+                                tickSound.playTick()
+                                onTriggerProAction("Focus Mag", PtpIpClient.CTRL_FOCUS_MAG)
+                            },
                             colors = ButtonDefaults.buttonColors(containerColor = SonyOrange),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             modifier = Modifier.fillMaxWidth().height(34.dp)
                         ) {
-                            Text("Tap to Trigger ${activeTile.fullTitle}", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text("Trigger ${activeTile.fullTitle}", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    } else if (activeTile.isContinuousSlider || liveOptions.size > 8) {
+                        SonyInstantDirectSlider(
+                            title = activeTile.fullTitle,
+                            currentValue = activeTile.value,
+                            options = liveOptions,
+                            tickSound = tickSound,
+                            onSelectDirect = { v, lbl -> onSetDirectProp(activeTile.propCode, v, lbl) },
+                            onFallbackStep = { d ->
+                                if (activeTile.propCode == PtpIpClient.PROP_ISO) onStepIso(d)
+                                else onStepProSetting(activeTile.fullTitle, activeTile.propCode, d)
+                            }
+                        )
+                    } else if (liveOptions.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(liveOptions) { (rawVal, label) ->
+                                val picked = activeTile.value.equals(label, ignoreCase = true)
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(if (picked) SonyOrange else Color(0xFF1F2430))
+                                        .border(1.dp, if (picked) Color.White else Color(0xFF374151), RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            tickSound.playTick()
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            if (activeTile.propCode == PtpIpClient.PROP_EXPOSURE_MODE) {
+                                                onSetMode(label, rawVal.toInt())
+                                            } else if (activeTile.propCode == PtpIpClient.PROP_WHITE_BALANCE) {
+                                                onSetWb(label, rawVal.toInt())
+                                            } else {
+                                                onSetDirectProp(activeTile.propCode, rawVal, label)
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                ) {
+                                    Text(label, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                     } else {
-                        SonyTouchSlideBar(
-                            label = activeTile.fullTitle,
+                        SonyInstantDirectSlider(
+                            title = activeTile.fullTitle,
                             currentValue = activeTile.value,
+                            options = emptyList(),
                             tickSound = tickSound,
-                            onStep = { delta -> stepFnTile(activeTile.id, delta) }
+                            onSelectDirect = { v, lbl -> onSetDirectProp(activeTile.propCode, v, lbl) },
+                            onFallbackStep = { d -> onStepProSetting(activeTile.fullTitle, activeTile.propCode, d) }
                         )
                     }
                 }
             } else if (dispMode != 2) {
-                // Authentic Sony ZV-E10 Bottom Exposure Bar — Tap any readout to open Slide Bar!
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -435,18 +519,23 @@ fun LiveControlScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     ExposureReadoutChip("Tv", settings.shutterSpeed, activeSliderPanel == 0, {
+                        tickSound.playTick()
                         activeSliderPanel = if (activeSliderPanel == 0) null else 0
                     }, Modifier.weight(1f))
-                    ExposureReadoutChip("Av", settings.aperture, activeSliderPanel == 1, {
+                    ExposureReadoutChip("IRIS", settings.aperture, activeSliderPanel == 1, {
+                        tickSound.playTick()
                         activeSliderPanel = if (activeSliderPanel == 1) null else 1
                     }, Modifier.weight(1f))
                     ExposureReadoutChip("EV", settings.exposureComp, activeSliderPanel == 2, {
+                        tickSound.playTick()
                         activeSliderPanel = if (activeSliderPanel == 2) null else 2
                     }, Modifier.weight(1f))
                     ExposureReadoutChip("ISO", settings.iso, activeSliderPanel == 3, {
+                        tickSound.playTick()
                         activeSliderPanel = if (activeSliderPanel == 3) null else 3
                     }, Modifier.weight(1f))
                     ExposureReadoutChip("ZOOM", "${currentZoomPreset}x", activeSliderPanel == 4, {
+                        tickSound.playTick()
                         activeSliderPanel = if (activeSliderPanel == 4) null else 4
                     }, Modifier.weight(1f))
                 }
@@ -458,12 +547,11 @@ fun LiveControlScreen(
         }
 
         // ============================================================
-        // 2. TOUCH-SLIDE BAR PANEL (Opens smoothly when any button/readout is tapped!)
+        // 2. INSTANT DIRECT-JUMP LIVE SLIDER OR POWER ZOOM STRIP
         // ============================================================
         val panel = activeSliderPanel
         if (panel != null && !showFnOverlay) {
             if (panel == 4) {
-                // POWER ZOOM BAR: Free W — T Slide + Quick 1x / 2x / 3x / 4x Presets
                 SonyPowerZoomBar(
                     currentPreset = currentZoomPreset,
                     onSelectPreset = { selectZoomPreset(it) },
@@ -471,42 +559,43 @@ fun LiveControlScreen(
                     onClose = { activeSliderPanel = null }
                 )
             } else {
-                val slideLabel = when (panel) {
-                    0 -> "SHUTTER (Tv)"
-                    1 -> "APERTURE (Av)"
-                    2 -> "EXP COMP (EV)"
-                    else -> "ISO SENSITIVITY"
+                val propCode = when (panel) {
+                    0 -> PtpIpClient.PROP_SHUTTER_SPEED
+                    1 -> PtpIpClient.PROP_APERTURE
+                    2 -> PtpIpClient.PROP_EXPOSURE_COMP
+                    else -> PtpIpClient.PROP_ISO
                 }
-                val slideValue = when (panel) {
+                val title = when (panel) {
+                    0 -> "Shutter Speed"
+                    1 -> "IRIS (Aperture)"
+                    2 -> "Exposure Comp."
+                    else -> "ISO Sensitivity"
+                }
+                val curDisplay = when (panel) {
                     0 -> settings.shutterSpeed
                     1 -> settings.aperture
                     2 -> settings.exposureComp
-                    else -> "ISO ${settings.iso}"
+                    else -> settings.iso
                 }
-                val scaleLabels = when (panel) {
-                    0 -> listOf("1/4000", "1/2000", "1/1000", "1/500", "1/250", "1/160", "1/125", "1/100", "1/60", "1/50", "1/30", "1/15", "1/8", "1/4", "1s")
-                    1 -> listOf("f/1.4", "f/1.8", "f/2.0", "f/2.8", "f/3.5", "f/4.0", "f/5.6", "f/8.0", "f/11", "f/16", "f/22")
-                    2 -> listOf("-3.0", "-2.0", "-1.3", "-1.0", "-0.7", "-0.3", "0.0", "+0.3", "+0.7", "+1.0", "+1.3", "+2.0", "+3.0")
-                    else -> listOf("AUTO", "100", "200", "400", "800", "1600", "3200", "6400", "12800", "25600")
-                }
-                SonyTouchSlideBar(
-                    label = slideLabel,
-                    currentValue = slideValue,
-                    scaleLabels = scaleLabels,
+                val camOptions = remember(propCode, settings) { onGetPropOptions(propCode) }
+                SonyInstantDirectSlider(
+                    title = title,
+                    currentValue = curDisplay,
+                    options = camOptions,
                     tickSound = tickSound,
                     onClose = { activeSliderPanel = null },
-                    onStep = { delta ->
+                    onSelectDirect = { v, lbl -> onSetDirectProp(propCode, v, lbl) },
+                    onFallbackStep = { d ->
                         when (panel) {
-                            0 -> onStepShutter(delta)
-                            1 -> onStepAperture(delta)
-                            2 -> onStepProSetting("EV", PtpIpClient.PROP_EXPOSURE_COMP, delta)
-                            else -> onStepIso(delta)
+                            0 -> onStepShutter(d)
+                            1 -> onStepAperture(d)
+                            2 -> onStepProSetting("EV", PtpIpClient.PROP_EXPOSURE_COMP, d)
+                            else -> onStepIso(d)
                         }
                     }
                 )
             }
         } else if (!showFnOverlay) {
-            // Compact Quick Zoom + Slide Hint Strip (always 1-tap accessible!)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -536,7 +625,10 @@ fun LiveControlScreen(
                         .clip(RoundedCornerShape(6.dp))
                         .background(Color(0xFF1F2430))
                         .border(1.dp, SonyOrange, RoundedCornerShape(6.dp))
-                        .clickable { activeSliderPanel = 4 }
+                        .clickable {
+                            tickSound.playTick()
+                            activeSliderPanel = 4
+                        }
                         .padding(horizontal = 10.dp, vertical = 4.dp)
                 ) {
                     Text("W ◀ Free ▶ T", color = SonyOrange, fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -545,14 +637,17 @@ fun LiveControlScreen(
         }
 
         // ============================================================
-        // 3. SONY ZV-E10 REAR CAMERA BUTTONS (MENU | Fn | DISP | MODE | ?)
+        // 3. SONY CAMERA REAR BUTTONS (MENU | Fn | DISP | MODE | ?)
         // ============================================================
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            CameraHardButton("MENU", "Settings", showSonyMenu, SonyMenuRed, { showSonyMenu = true }, Modifier.weight(1f))
-            CameraHardButton("Fn", "12 Slide", showFnOverlay, SonyOrange, { showFnOverlay = !showFnOverlay }, Modifier.weight(1f))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            CameraHardButton("MENU", "Settings", showSonyMenu, SonyMenuRed, {
+                tickSound.playTick()
+                showSonyMenu = true
+            }, Modifier.weight(1f))
+            CameraHardButton("Fn", "Quick 12", showFnOverlay, SonyOrange, {
+                tickSound.playTick()
+                showFnOverlay = !showFnOverlay
+            }, Modifier.weight(1f))
             CameraHardButton(
                 title = "DISP",
                 subtitle = when (dispMode) {
@@ -563,12 +658,16 @@ fun LiveControlScreen(
                 active = dispMode == 0,
                 accentColor = Color(0xFF2563EB),
                 onClick = {
+                    tickSound.playTick()
                     dispMode = (dispMode + 1) % 3
                     if ((dispMode == 0) != settings.showGrid) onToggleGrid()
                 },
                 modifier = Modifier.weight(1f)
             )
-            CameraHardButton("MODE", settings.shootingMode, showModePicker, SonyOrange, { showModePicker = true }, Modifier.weight(1f))
+            CameraHardButton("MODE", settings.shootingMode, showModePicker, SonyOrange, {
+                tickSound.playTick()
+                showModePicker = true
+            }, Modifier.weight(1f))
             Box(
                 modifier = Modifier
                     .width(44.dp)
@@ -576,18 +675,21 @@ fun LiveControlScreen(
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color(0xFF1A1E28))
                     .border(1.dp, Color(0xFF333B4D), RoundedCornerShape(10.dp))
-                    .clickable { showButtonGuide = true },
+                    .clickable {
+                        tickSound.playTick()
+                        showButtonGuide = true
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Default.HelpOutline, contentDescription = "Button Guide", tint = SonyYellow, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.HelpOutline, contentDescription = "Guide", tint = SonyYellow, modifier = Modifier.size(18.dp))
                     Text("Guide", color = Color(0xFFD1D5DB), fontSize = 8.sp)
                 }
             }
         }
 
         // ============================================================
-        // 4. SONY ZV-E10 TOP DECK (C1 Custom | SHUTTER | REC | AI Voice)
+        // 4. TOP DECK (C1 Custom | SHUTTER | REC | Hey Sony AI)
         // ============================================================
         Row(
             modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
@@ -602,6 +704,7 @@ fun LiveControlScreen(
                         .background(Color(0xFF202532))
                         .border(1.5.dp, SonyOrange, CircleShape)
                         .clickable {
+                            tickSound.playTick()
                             if (activeC1.ctrlCode == -1) {
                                 dispMode = if (dispMode == 0) 1 else 0
                                 onToggleGrid()
@@ -674,7 +777,7 @@ fun LiveControlScreen(
     }
 
     // ============================================================
-    // 5. SONY ZV-E10 TABBED MENU (TAP ANY SETTING -> TOUCH-SLIDE BAR!)
+    // 5. SONY CAMERA MENU (TAP ANY ROW -> DIRECT PICKER OR LIVE SLIDER!)
     // ============================================================
     if (showSonyMenu) {
         ModalBottomSheet(
@@ -705,23 +808,34 @@ fun LiveControlScreen(
 
                 if (menuTab == 0) {
                     Text(
-                        "Kisi bhi setting par tap karein — slide bar khul jayega!",
+                        "Tap any setting to select directly or adjust with the live slider.",
                         color = Color(0xFFF87171),
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
 
-                    menuSlideItems.forEach { item ->
-                        val isOpen = activeMenuSlideId == item.id
+                    menuItems.forEach { item ->
+                        val isOpen = activeMenuItemId == item.id
+                        val opts = remember(item.propCode, isOpen, settings) {
+                            if (!isOpen) emptyList()
+                            else if (item.propCode == PtpIpClient.PROP_WHITE_BALANCE) {
+                                val camOpts = onGetPropOptions(item.propCode)
+                                if (camOpts.isNotEmpty()) camOpts else wbOptions
+                            } else onGetPropOptions(item.propCode)
+                        }
+
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (isOpen) Color(0xFF1E1B24) else Color(0xFF171A22))
                                 .border(1.dp, if (isOpen) SonyOrange else Color(0xFF262B36), RoundedCornerShape(8.dp))
-                                .clickable { activeMenuSlideId = if (isOpen) null else item.id }
+                                .clickable {
+                                    tickSound.playTick()
+                                    activeMenuItemId = if (isOpen) null else item.id
+                                }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -735,33 +849,56 @@ fun LiveControlScreen(
                                 Text(item.value, color = SonyYellow, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
                             if (isOpen) {
-                                SonyTouchSlideBar(
-                                    label = item.title,
-                                    currentValue = item.value,
-                                    tickSound = tickSound,
-                                    onStep = { delta -> onStepProSetting(item.title, item.propCode, delta) }
-                                )
+                                if (item.isSlider || opts.isEmpty() || opts.size > 8) {
+                                    SonyInstantDirectSlider(
+                                        title = item.title,
+                                        currentValue = item.value,
+                                        options = opts,
+                                        tickSound = tickSound,
+                                        onSelectDirect = { v, lbl -> onSetDirectProp(item.propCode, v, lbl) },
+                                        onFallbackStep = { d -> onStepProSetting(item.title, item.propCode, d) }
+                                    )
+                                } else {
+                                    // Direct tappable radio-style grid (just like Sony Imaging Edge!)
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        opts.chunked(3).forEach { rowChunk ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                rowChunk.forEach { (rawVal, lbl) ->
+                                                    val picked = item.value.equals(lbl, ignoreCase = true)
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .clip(RoundedCornerShape(6.dp))
+                                                            .background(if (picked) SonyOrange else Color(0xFF242A38))
+                                                            .border(1.dp, if (picked) Color.White else Color(0xFF374151), RoundedCornerShape(6.dp))
+                                                            .clickable {
+                                                                tickSound.playTick()
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                if (item.propCode == PtpIpClient.PROP_WHITE_BALANCE) {
+                                                                    onSetWb(lbl, rawVal.toInt())
+                                                                } else {
+                                                                    onSetDirectProp(item.propCode, rawVal, lbl)
+                                                                }
+                                                            }
+                                                            .padding(vertical = 7.dp, horizontal = 4.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(lbl, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                        }
-                    }
-
-                    Text("White Balance Preset", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(wbOptions) { (label, code) ->
-                            FilterChip(
-                                selected = settings.whiteBalance == label,
-                                onClick = { onSetWb(label, code) },
-                                label = { Text(label, fontSize = 11.sp) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = SonyOrange,
-                                    selectedLabelColor = Color.White
-                                )
-                            )
                         }
                     }
                 } else {
                     Text(
-                        "Custom Button (C1) — Apni Pasand ka Shortcut Set Karein",
+                        "Custom Button (C1) — Assign Your Preferred Shortcut",
                         color = Color(0xFFD8B4FE),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
@@ -774,7 +911,10 @@ fun LiveControlScreen(
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(if (isPicked) Color(0xFF2D1B4E) else Color(0xFF171A22))
                                 .border(1.dp, if (isPicked) SonyOrange else Color(0xFF262B36), RoundedCornerShape(8.dp))
-                                .clickable { selectedC1Index = index }
+                                .clickable {
+                                    tickSound.playTick()
+                                    selectedC1Index = index
+                                }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
@@ -788,7 +928,7 @@ fun LiveControlScreen(
                     }
 
                     Spacer(Modifier.height(4.dp))
-                    Text("Direct Focus & Lock Controls", color = SonyOrange, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text("Direct Focus & Exposure Locks", color = SonyOrange, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Button(onClick = { onTriggerProAction("AF-ON", PtpIpClient.CTRL_AF_ON) }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF262D3D)), modifier = Modifier.weight(1f)) { Text("AF-ON", fontSize = 11.sp) }
                         Button(onClick = { onTriggerProAction("MF Near", PtpIpClient.CTRL_MF_NEAR) }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF262D3D)), modifier = Modifier.weight(1f)) { Text("MF Near", fontSize = 11.sp) }
@@ -806,7 +946,7 @@ fun LiveControlScreen(
     }
 
     // ============================================================
-    // 6. SONY ZV-E10 MODE SWITCHER SHEET
+    // 6. SHOOT MODE GRID PICKER (Imaging Edge Mobile Style!)
     // ============================================================
     if (showModePicker) {
         ModalBottomSheet(
@@ -817,7 +957,7 @@ fun LiveControlScreen(
                 modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("Shoot Mode Switch (Photo / Movie / S&Q)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                Text("Shoot Mode (Photo / Movie / S&Q)", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 modeOptions.forEach { (label, code, desc) ->
                     val isSelected = settings.shootingMode.equals(label, ignoreCase = true)
                     Row(
@@ -827,6 +967,7 @@ fun LiveControlScreen(
                             .background(if (isSelected) Color(0xFF2A180D) else Color(0xFF171A22))
                             .border(1.dp, if (isSelected) SonyOrange else Color(0xFF262B36), RoundedCornerShape(10.dp))
                             .clickable {
+                                tickSound.playTick()
                                 onSetMode(label, code)
                                 showModePicker = false
                             }
@@ -835,7 +976,7 @@ fun LiveControlScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Box(
-                            modifier = Modifier.width(52.dp).clip(RoundedCornerShape(6.dp)).background(if (isSelected) SonyOrange else Color(0xFF262B36)).padding(vertical = 6.dp),
+                            modifier = Modifier.width(56.dp).clip(RoundedCornerShape(6.dp)).background(if (isSelected) SonyOrange else Color(0xFF262B36)).padding(vertical = 6.dp),
                             contentAlignment = Alignment.Center
                         ) { Text(label, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 12.sp) }
                         Text(desc, color = Color(0xFFD1D5DB), fontSize = 11.sp, modifier = Modifier.weight(1f))
@@ -847,26 +988,59 @@ fun LiveControlScreen(
     }
 
     // ============================================================
-    // 7. BUTTON GUIDE DIALOG
+    // 7. COMPLETE MULTI-LANGUAGE FEATURE & BUTTON GUIDE (8 SONY REGIONS!)
     // ============================================================
     if (showButtonGuide) {
+        val languages = listOf(
+            "EN" to "English",
+            "HI" to "हिन्दी",
+            "JA" to "日本語",
+            "ES" to "Español",
+            "FR" to "Français",
+            "DE" to "Deutsch",
+            "ZH" to "中文",
+            "KO" to "한국어"
+        )
+        val guideItems = getLocalizedGuideItems(guideLang, activeC1.label)
+
         AlertDialog(
             onDismissRequest = { showButtonGuide = false },
             containerColor = Color(0xFF14171F),
-            title = { Text("Sony ZV-E10 Button Guide", color = SonyYellow, fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("SonyLink Pro — Complete Guide", color = SonyYellow, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(languages) { (code, name) ->
+                            val picked = guideLang == code
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (picked) SonyOrange else Color(0xFF222836))
+                                    .clickable {
+                                        tickSound.playTick()
+                                        guideLang = code
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(name, color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            },
             text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    GuideRow("Touch-Slide System", "Tv, Av, EV, ISO, Fn ya MENU ki kisi bhi setting pe tap karein — slide bar khulega, finger left/right slide karke smoothly change karein!")
-                    GuideRow("ZOOM (W-T & 1x-4x)", "1x/2x/3x/4x presets se instant zoom ya 'W ◀ Free ▶ T' bar slide karke PZ lens ko smooth zoom in/out karein.")
-                    GuideRow("MENU", "Camera 1 (saare working Shoot/Quality/WB/Flash controls slide bar ke saath) aur Camera 2 (C1 Custom Key + Focus Locks).")
-                    GuideRow("Fn", "Exact Sony ZV-E10 2x6 Quick Menu overlay — har tile pe tap karke slide bar se turant badlein.")
-                    GuideRow("DISP / MODE / C1", "DISP screen HUD/Grid cycle karta hai, MODE Photo/Movie/S&Q badalta hai, aur C1 aapka custom shortcut ('${activeC1.label}') hai.")
-                    GuideRow("Back Button Protection", "Galti se back dabne par app band nahi hoga — pehle exit confirmation puchega.")
+                Column(
+                    modifier = Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    guideItems.forEach { (heading, desc) ->
+                        GuideRow(heading, desc)
+                    }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showButtonGuide = false }) {
-                    Text("Samajh Gaya", color = SonyOrange, fontWeight = FontWeight.Bold)
+                    Text("Close", color = SonyOrange, fontWeight = FontWeight.Bold)
                 }
             }
         )
@@ -874,175 +1048,178 @@ fun LiveControlScreen(
 }
 
 /**
- * Spring-loaded Sony Touch-Slide Bar: slide finger left/right to smoothly step any camera setting!
- * Re-centers automatically when you lift your finger so you can slide infinitely without +/- buttons.
+ * Zero-Delay Sony Imaging Edge Style Direct-Jump Live Slider with mechanical "tik-tik-tik" gear sound!
+ * Drag or tap anywhere on the bar to jump directly to any supported camera value immediately.
  */
 @Composable
-private fun SonyTouchSlideBar(
-    label: String,
+private fun SonyInstantDirectSlider(
+    title: String,
     currentValue: String,
-    scaleLabels: List<String> = emptyList(),
-    tickSound: MechanicalTickSound? = null,
-    onStep: (Int) -> Unit,
+    options: List<Pair<Long, String>>,
+    tickSound: MechanicalTickSound,
+    onSelectDirect: (Long, String) -> Unit,
+    onFallbackStep: (Int) -> Unit,
     onClose: (() -> Unit)? = null
 ) {
     val haptic = LocalHapticFeedback.current
-    var visualShiftPx by remember(label) { mutableFloatStateOf(0f) }
-    var dragAccumPx by remember(label) { mutableFloatStateOf(0f) }
-    var lastStepTimeMs by remember(label) { mutableLongStateOf(0L) }
-    var virtualIndexOffset by remember(label) { mutableIntStateOf(0) }
+    val hasEnums = options.size >= 2
 
-    // Find closest index in scaleLabels to show live neighboring numbers (e.g. 1/100 | 1/125 | 1/160)
-    val cleanVal = currentValue.replace("ISO ", "").replace(" EV", "").trim()
-    val matchedIdx = remember(cleanVal, scaleLabels) {
-        if (scaleLabels.isEmpty()) -1
-        else scaleLabels.indexOfFirst { it.equals(cleanVal, ignoreCase = true) || cleanVal.contains(it, ignoreCase = true) }
+    val matchedIdx = remember(currentValue, options) {
+        if (!hasEnums) 0
+        else {
+            val clean = currentValue.replace("ISO ", "").replace(" EV", "").trim()
+            val exact = options.indexOfFirst {
+                it.second.equals(currentValue, ignoreCase = true) ||
+                    it.second.replace(" EV", "").equals(clean, ignoreCase = true)
+            }
+            if (exact >= 0) exact else 0
+        }
     }
-    val centerIdx = if (scaleLabels.isNotEmpty()) {
-        val baseIdx = if (matchedIdx >= 0) matchedIdx else (scaleLabels.size / 2)
-        ((baseIdx + virtualIndexOffset) % scaleLabels.size + scaleLabels.size) % scaleLabels.size
-    } else -1
+
+    var sliderIdx by remember(title, hasEnums) { mutableFloatStateOf(matchedIdx.toFloat()) }
+    var isDragging by remember(title) { mutableStateOf(false) }
+    var lastTickIdx by remember(title) { mutableIntStateOf(matchedIdx) }
+
+    // Keep slider synced with camera when user is not actively dragging
+    LaunchedEffect(matchedIdx, isDragging) {
+        if (!isDragging && hasEnums) {
+            sliderIdx = matchedIdx.toFloat()
+            lastTickIdx = matchedIdx
+        }
+    }
+
+    val liveDisplay = if (hasEnums) {
+        val idx = sliderIdx.roundToInt().coerceIn(0, options.lastIndex)
+        options[idx].second
+    } else currentValue
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF12151E))
+            .background(Color(0xFF151923))
             .border(1.dp, SonyOrange, RoundedCornerShape(10.dp))
             .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(label, color = Color(0xFF9CA3AF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(Color(0xFF28190E))
-                    .border(1.dp, SonyOrange, RoundedCornerShape(5.dp))
-                    .padding(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                Text(currentValue, color = SonyYellow, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-            }
+            Text(title, color = Color(0xFF9CA3AF), fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            Text(liveDisplay, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
             if (onClose != null) {
-                IconButton(onClick = onClose, modifier = Modifier.size(22.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color(0xFF9CA3AF), modifier = Modifier.size(14.dp))
+                IconButton(onClick = onClose, modifier = Modifier.size(24.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color(0xFF9CA3AF), modifier = Modifier.size(16.dp))
                 }
             } else {
-                Text("◀ Slide ▶", color = SonyOrange, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.width(24.dp))
             }
         }
 
-        // LIVE MECHANICAL NUMBER RULER WHEEL (drag left/right -> numbers slide + tik-tik-tik gear click!)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(44.dp)
-                .clip(RoundedCornerShape(8.dp))
-                .background(Color(0xFF0A0C10))
-                .pointerInput(label) {
-                    detectHorizontalDragGestures(
-                        onDragEnd = {
-                            dragAccumPx = 0f
-                            virtualIndexOffset = 0
-                        },
-                        onDragCancel = {
-                            dragAccumPx = 0f
-                            virtualIndexOffset = 0
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            visualShiftPx = (visualShiftPx + dragAmount) % 36f
-                            dragAccumPx += dragAmount
-                            val notchPx = 32f
-                            if (abs(dragAccumPx) >= notchPx) {
-                                val delta = if (dragAccumPx > 0f) -1 else 1
-                                dragAccumPx -= if (dragAccumPx > 0f) notchPx else -notchPx
-                                // Instant mechanical gear "tik-tik-tik" sound + haptic feedback!
-                                tickSound?.playTick()
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                virtualIndexOffset += delta
-                                val now = System.currentTimeMillis()
-                                if (now - lastStepTimeMs >= 95L) {
-                                    lastStepTimeMs = now
-                                    onStep(delta)
-                                }
-                            }
-                        }
-                    )
-                },
-            contentAlignment = Alignment.Center
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Precision scrolling ruler ticks + glowing orange center needle
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val stepPx = 12f
-                val midX = size.width / 2f
-                var x = (visualShiftPx % stepPx)
-                var tickIdx = 0
-                while (x < size.width) {
-                    val isMajor = tickIdx % 3 == 0
-                    val topY = if (isMajor) size.height * 0.52f else size.height * 0.66f
-                    drawLine(
-                        color = if (isMajor) Color(0x99FFFFFF) else Color(0x44FFFFFF),
-                        start = Offset(x, topY),
-                        end = Offset(x, size.height - 3f),
-                        strokeWidth = if (isMajor) 2f else 1.2f
-                    )
-                    x += stepPx
-                    tickIdx++
-                }
-                // Center Sony Orange Needle
-                drawLine(
-                    color = SonyOrange,
-                    start = Offset(midX, 0f),
-                    end = Offset(midX, size.height),
-                    strokeWidth = 3f
+            IconButton(
+                onClick = {
+                    tickSound.playTick()
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (hasEnums) {
+                        val next = (sliderIdx.roundToInt() - 1).coerceIn(0, options.lastIndex)
+                        sliderIdx = next.toFloat()
+                        lastTickIdx = next
+                        onSelectDirect(options[next].first, options[next].second)
+                    } else {
+                        onFallbackStep(-1)
+                    }
+                },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(Icons.Default.ArrowLeft, contentDescription = "Previous", tint = Color.White, modifier = Modifier.size(26.dp))
+            }
+
+            if (hasEnums) {
+                Slider(
+                    value = sliderIdx.coerceIn(0f, options.lastIndex.toFloat()),
+                    onValueChange = { newVal ->
+                        isDragging = true
+                        sliderIdx = newVal
+                        val idx = newVal.roundToInt().coerceIn(0, options.lastIndex)
+                        if (idx != lastTickIdx) {
+                            lastTickIdx = idx
+                            tickSound.playTick()
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onSelectDirect(options[idx].first, options[idx].second)
+                        }
+                    },
+                    onValueChangeFinished = {
+                        isDragging = false
+                        val idx = sliderIdx.roundToInt().coerceIn(0, options.lastIndex)
+                        onSelectDirect(options[idx].first, options[idx].second)
+                    },
+                    valueRange = 0f..options.lastIndex.toFloat(),
+                    colors = SliderDefaults.colors(
+                        thumbColor = SonyOrange,
+                        activeTrackColor = SonyOrange,
+                        inactiveTrackColor = Color(0xFF374151)
+                    ),
+                    modifier = Modifier.weight(1f).height(32.dp)
+                )
+            } else {
+                // Fallback spring slider if camera hasn't populated enum list yet
+                var fallbackVal by remember(title) { mutableFloatStateOf(0f) }
+                var lastNotch by remember(title) { mutableIntStateOf(0) }
+                Slider(
+                    value = fallbackVal,
+                    onValueChange = { v ->
+                        fallbackVal = v
+                        val notch = v.roundToInt()
+                        if (notch != lastNotch) {
+                            val dir = if (notch > lastNotch) 1 else -1
+                            lastNotch = notch
+                            tickSound.playTick()
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onFallbackStep(dir)
+                        }
+                    },
+                    onValueChangeFinished = {
+                        fallbackVal = 0f
+                        lastNotch = 0
+                    },
+                    valueRange = -5f..5f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = SonyOrange,
+                        activeTrackColor = SonyOrange,
+                        inactiveTrackColor = Color(0xFF374151)
+                    ),
+                    modifier = Modifier.weight(1f).height(32.dp)
                 )
             }
 
-            // Live visible numbers along the top half of the ruler
-            if (scaleLabels.isNotEmpty() && centerIdx >= 0) {
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .padding(top = 3.dp, start = 6.dp, end = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    for (offset in -2..2) {
-                        val idx = ((centerIdx + offset) % scaleLabels.size + scaleLabels.size) % scaleLabels.size
-                        val isCenter = offset == 0
-                        Text(
-                            text = if (isCenter && matchedIdx >= 0) cleanVal else scaleLabels[idx],
-                            color = if (isCenter) SonyOrange else Color(0xFF9CA3AF),
-                            fontSize = if (isCenter) 11.sp else 9.sp,
-                            fontWeight = if (isCenter) FontWeight.ExtraBold else FontWeight.Medium,
-                            maxLines = 1,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.weight(1f)
-                        )
+            IconButton(
+                onClick = {
+                    tickSound.playTick()
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    if (hasEnums) {
+                        val next = (sliderIdx.roundToInt() + 1).coerceIn(0, options.lastIndex)
+                        sliderIdx = next.toFloat()
+                        lastTickIdx = next
+                        onSelectDirect(options[next].first, options[next].second)
+                    } else {
+                        onFallbackStep(1)
                     }
-                }
-            } else {
-                Text(
-                    text = "◀  $currentValue  ▶",
-                    color = Color(0xFFE5E7EB),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 3.dp)
-                )
+                },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(Icons.Default.ArrowRight, contentDescription = "Next", tint = Color.White, modifier = Modifier.size(26.dp))
             }
         }
     }
 }
 
-/**
- * Sony ZV-E10 Power Zoom Bar: Quick 1x / 2x / 3x / 4x presets + smooth Free W — T slider!
- */
 @Composable
 private fun SonyPowerZoomBar(
     currentPreset: Int,
@@ -1124,6 +1301,82 @@ private fun SonyPowerZoomBar(
             Text("T", color = SonyOrange, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
         }
     }
+}
+
+private fun getLocalizedGuideItems(lang: String, activeC1Label: String): List<Pair<String, String>> = when (lang) {
+    "HI" -> listOf(
+        "लाइव स्लाइडर + गियर साउंड" to "Tv, IRIS, EV, ISO या किसी भी सेटिंग पर टैप करें और स्लाइड या टैप करके बिना देरी (0ms) तुरंत वैल्यू बदलें — हर क्लिक पर असली मैकेनिकल गियर साउंड आएगा।",
+        "पावर ज़ूम (W–T और 1x–4x)" to "1x/2x/3x/4x प्रीसेट या W–T फ्री स्लाइडर से अपने Sony PZ लेंस को स्मूथ ज़ूम इन/आउट करें।",
+        "स्क्रीन रोटेट" to "लाइव व्यू के टॉप-राइट रोटेट आइकन से वर्टिकल/रील्स शूटिंग के लिए डिस्प्ले घुमाएं।",
+        "Fn (12 क्विक मेन्यू)" to "Sony ZV-E10 जैसा 2×6 क्विक मेन्यू — Drive, Focus, Mag, EV, ISO, Meter, Flash, Kelvin, WB, DRO, Effect और Mode तुरंत बदलें।",
+        "MENU (Camera 1 & 2)" to "सभी समर्थित Sony सेटिंग्स टैप करके चुनें, और Camera 2 से C1 कस्टम बटन ($activeC1Label) सेट करें।",
+        "ऑफ़लाइन 'Hey Sony' AI" to "बिना इंटरनेट के बोलकर फोटो क्लिक करें या वीडियो रिकॉर्डिंग स्टार्ट/स्टॉप करें।",
+        "गैलरी एल्बम + बैकग्राउंड ट्रांसफर" to "All/Photos/Videos/RAW एल्बम, लॉन्ग-प्रेस स्लाइड मल्टी-सिलेक्ट, 4GB+ डायरेक्ट स्ट्रीमिंग, ऑटो-रीकनेक्ट और स्क्रीन वेक-लॉक।"
+    )
+    "JA" -> listOf(
+        "ライブスライダー＋クリック音" to "Tv・IRIS・EV・ISOをタップし、スライドまたはタップで遅延なく即座に調整できます（機械式ダイヤル音付き）。",
+        "パワーズーム (W–T / 1x–4x)" to "1x〜4xプリセットまたはW–TスライダーでSonyパワーズームレンズを滑らかに操作します。",
+        "画面回転" to "ライブビュー右上の回転ボタンで縦撮り・横撮りに合わせて表示を回転できます。",
+        "Fn（2×6クイックメニュー）" to "Sonyカメラと同じ12項目のFnメニューでドライブ・フォーカス・WB・DROなどを素早く変更できます。",
+        "MENU & C1カスタムキー" to "Camera 1で撮影設定を直接選択し、Camera 2でC1ボタン（現在：$activeC1Label）をカスタマイズできます。",
+        "オフライン音声AI 'Hey Sony'" to "インターネット不要で音声による写真撮影・動画録画の開始／停止が可能です。",
+        "高速ファイル転送＆保護機能" to "アルバム表示・ドラッグ複数選択・バックグラウンド転送維持・自動再接続・誤終了防止ダイアログ対応。"
+    )
+    "ES" -> listOf(
+        "Deslizador Instantáneo + Clic Mecánico" to "Toca Tv, IRIS, EV o ISO y desliza o toca cualquier punto para cambiar al instante con sonido mecánico.",
+        "Zoom Motorizado (W–T y 1x–4x)" to "Controla tu lente Sony PZ con los accesos 1x–4x o la barra libre W–T.",
+        "Rotar Pantalla" to "Gira la vista en vivo (0°/90°/180°/270°) desde el botón superior derecho.",
+        "Menú Rápido Fn (2×6)" to "Acceso inmediato a Drive, Enfoque, EV, ISO, Medición, Flash, Kelvin, WB, DRO, Efectos y Modo.",
+        "MENU y Botón C1" to "Configuración completa de cámara y asignación personalizada del botón C1 ($activeC1Label).",
+        "Voz IA Offline 'Hey Sony'" to "Dispara fotos o graba video por voz sin conexión a internet.",
+        "Galería Moderna y Transferencia Segura" to "Álbumes en vivo, selección deslizando, transferencia en segundo plano, reconexión automática y confirmación de salida."
+    )
+    "FR" -> listOf(
+        "Curseur Direct + Clic Mécanique" to "Touchez Tv, IRIS, EV ou ISO et glissez pour ajuster instantanément avec un clic de molette mécanique.",
+        "Zoom Motorisé (W–T et 1x–4x)" to "Pilotez votre objectif Sony PZ avec les préréglages 1x–4x ou le curseur fluide W–T.",
+        "Rotation de l'Écran" to "Faites pivoter l'aperçu en direct pour le cadrage vertical ou horizontal.",
+        "Menu Rapide Fn (2×6)" to "Accès direct à 12 réglages Sony : Drive, Focus, EV, ISO, Mesure, Flash, Kelvin, WB, DRO, Effet et Mode.",
+        "MENU et Touche C1" to "Sélection directe des paramètres et personnalisation de la touche C1 ($activeC1Label).",
+        "IA Vocale Hors-Ligne 'Hey Sony'" to "Déclenchez photo et vidéo à la voix sans connexion Internet.",
+        "Galerie et Transfert Anti-Coupure" to "Albums en direct, sélection par glissement, transfert en arrière-plan et reconnexion automatique."
+    )
+    "DE" -> listOf(
+        "Direkt-Schieberegler + Klickton" to "Tippe auf Tv, IRIS, EV oder ISO und schiebe ohne Verzögerung mit mechanischem Einstellrad-Klick.",
+        "Power-Zoom (W–T & 1x–4x)" to "Steuere dein Sony PZ-Objektiv per 1x–4x-Schnellwahl oder stufenlosem W–T-Regler.",
+        "Live-Ansicht Drehen" to "Drehe die Live-Ansicht oben rechts in 90°-Schritten für Hoch- und Querformat.",
+        "Fn-Schnellmenü (2×6)" to "Original Sony 12-Felder-Menü für Drive, Fokus, EV, ISO, Messung, Blitz, Kelvin, WB, DRO, Effekt & Modus.",
+        "MENU & C1-Taste" to "Direktauswahl aller unterstützten Kameraoptionen und Belegung der C1-Taste ($activeC1Label).",
+        "Offline-Sprach-KI 'Hey Sony'" to "Fotos auslösen und Video starten/stoppen komplett ohne Internet.",
+        "Galerie-Alben & Hintergrund-Transfer" to "Live-Laden, Wisch-Mehrfachauswahl, Auto-Reconnect, Wake-Lock und Beenden-Bestätigung."
+    )
+    "ZH" -> listOf(
+        "即时滑动条 + 机械齿轮音" to "点击 Tv、IRIS、EV 或 ISO，直接滑动或点选即可零延迟调节，并带有真实机械拨轮音效。",
+        "电动变焦 (W–T 与 1x–4x)" to "支持 1x/2x/3x/4x 快捷变焦及 W–T 无级平滑变焦控制。",
+        "画面旋转" to "点击实时取景右上角旋转按钮，轻松切换横竖拍视角。",
+        "Fn 快捷菜单 (2×6)" to "还原索尼 12 格 Fn 菜单，一键调节驱动、对焦、曝光、ISO、白平衡、DRO 与模式。",
+        "MENU 与 C1 自定义键" to "支持所有 PTP/IP 相机设置直选，并可在 Camera 2 自定义 C1 键（当前：$activeC1Label）。",
+        "离线语音 AI 'Hey Sony'" to "无需网络，语音控制拍照与视频录制开始/停止。",
+        "现代相册与后台高速传输" to "支持实时加载、长按滑动多选、断线自动重连、屏幕常亮与防误触退出确认。"
+    )
+    "KO" -> listOf(
+        "실시간 슬라이더 + 기계식 틱 소리" to "Tv, IRIS, EV, ISO를 탭하고 슬라이드하면 지연 없이 즉시 변경되며 기계식 다이얼 클릭음이 재생됩니다.",
+        "파워 줌 (W–T 및 1x–4x)" to "1x–4x 프리셋과 W–T 프리 슬라이더로 Sony PZ 렌즈를 부드럽게 줌합니다.",
+        "화면 회전" to "라이브 뷰 우측 상단 버튼으로 세로/가로 촬영에 맞게 화면을 회전합니다.",
+        "Fn 빠른 메뉴 (2×6)" to "드라이브, 포커스, EV, ISO, 측광, 플래시, 켈빈, WB, DRO, 효과, 모드를 빠르게 전환합니다.",
+        "MENU 및 C1 사용자 버튼" to "지원되는 모든 카메라 설정을 직접 탭하여 선택하고 C1 버튼($activeC1Label)을 지정합니다.",
+        "오프라인 음성 AI 'Hey Sony'" to "인터넷 없이 음성으로 사진 촬영 및 동영상 녹화를 제어합니다.",
+        "앨범 갤러리 및 안정적 전송" to "실시간 로딩, 드래그 다중 선택, 백그라운드 전송, 자동 재연결 및 종료 확인을 지원합니다."
+    )
+    else -> listOf(
+        "Zero-Delay Live Slider + Mechanical Click" to "Tap Tv, IRIS, EV, or ISO and drag or tap anywhere on the bar for instant value changes with realistic mechanical gear clicks and haptics.",
+        "Power Zoom (W–T & 1x–4x)" to "Drive your Sony Power Zoom lens smoothly with the free W–T slider or 1x / 2x / 3x / 4x quick zoom presets.",
+        "Rotate Live View" to "Tap the top-right Rotate icon on the viewfinder to rotate the display (0°/90°/180°/270°) for vertical Reels or horizontal shoots.",
+        "Fn Quick Menu (2×6 Grid)" to "Authentic Sony 12-tile Fn overlay for instant access to Drive, Focus, Focus Mag, EV, ISO, Metering, Flash, Kelvin, WB, DRO, Picture Effect, and Mode.",
+        "MENU (Camera 1 & Camera 2)" to "Tap any Camera 1 setting for direct radio-grid selection or live slider, and customize your C1 button (currently '$activeC1Label') in Camera 2.",
+        "DISP & MODE Buttons" to "DISP cycles Grid+HUD -> HUD Only -> Clean View; MODE switches between M, A, S, P, iAuto, Movie, and S&Q.",
+        "100% Offline 'Hey Sony' Voice AI" to "Trigger photo capture and video recording hands-free with zero internet required.",
+        "Modern Gallery & Anti-Kill Transfer" to "Live-loading Albums (All/Photos/Videos/RAW), long-press slide multi-select, 4GB+ disk streaming, automatic Wi-Fi reconnect, screen wake-lock, and safe cancel/exit prompts."
+    )
 }
 
 @Composable

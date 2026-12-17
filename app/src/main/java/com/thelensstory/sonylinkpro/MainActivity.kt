@@ -174,6 +174,8 @@ fun SonyLinkApp(vm: MainViewModel = viewModel(), onExitApp: () -> Unit = {}) {
                     onToggleAutoSave = { vm.toggleAutoSaveShots() },
                     onToggleGrid = { vm.toggleGrid() },
                     onStepProSetting = { lbl, prop, delta -> vm.stepProSetting(lbl, prop, delta) },
+                    onGetPropOptions = { prop -> vm.getPropertyOptions(prop) },
+                    onSetDirectProp = { prop, v, txt -> vm.setDirectProperty(prop, v, txt) },
                     onTriggerProAction = { lbl, ctrl -> vm.triggerProAction(lbl, ctrl) },
                     onZoomSpeed = { spd -> vm.setZoomSpeed(spd) },
                     onPulseZoom = { spd, ms -> vm.pulseZoom(spd, ms) },
@@ -206,7 +208,7 @@ fun SonyLinkApp(vm: MainViewModel = viewModel(), onExitApp: () -> Unit = {}) {
             title = { Text("Cancel File Transfer / Scan?") },
             text = {
                 Text(
-                    "Abhi SD card files load ya download ho rahi hain. Kya aap isko cancel karke switch karna chahte hain? (Camera Wi-Fi safely switch hoga, atkega nahi!)"
+                    "SD card scan or file download is currently in progress. Cancel it and switch modes safely without freezing Wi-Fi?"
                 )
             },
             confirmButton = {
@@ -236,7 +238,7 @@ fun SonyLinkApp(vm: MainViewModel = viewModel(), onExitApp: () -> Unit = {}) {
             title = { Text("Exit SonyLink Pro?") },
             text = {
                 Text(
-                    "Kya aap SonyLink Pro band karna chahte hain? Camera Wi-Fi connection aur koi bhi active transfer band ho jayega."
+                    "Are you sure you want to exit SonyLink Pro? Your active camera Wi-Fi session will disconnect."
                 )
             },
             confirmButton = {

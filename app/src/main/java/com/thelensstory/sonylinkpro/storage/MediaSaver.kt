@@ -53,12 +53,12 @@ class MediaSaver(private val context: Context) {
             }
 
             val uri = resolver.insert(collection, values)
-                ?: throw IllegalStateException("MediaStore file create nahi ho payi")
+                ?: throw IllegalStateException("Could not create MediaStore file")
 
             resolver.openOutputStream(uri)?.use { out ->
                 out.write(bytes)
                 out.flush()
-            } ?: throw IllegalStateException("OutputStream open nahi hua")
+            } ?: throw IllegalStateException("Could not open OutputStream")
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 values.clear()
@@ -139,11 +139,11 @@ class MediaSaver(private val context: Context) {
             }
 
             val uri = createdUri
-                ?: return@withContext Result.failure(IllegalStateException("Storage file create nahi ho payi"))
+                ?: return@withContext Result.failure(IllegalStateException("Could not create storage file"))
 
             val rawOut = resolver.openOutputStream(uri, "w")
                 ?: resolver.openOutputStream(uri)
-                ?: throw IllegalStateException("Storage OutputStream open nahi hua")
+                ?: throw IllegalStateException("Could not open storage OutputStream")
 
             val writeResult = BufferedOutputStream(rawOut, 262144).use { bufferedOut ->
                 val res = streamWriter(bufferedOut)
