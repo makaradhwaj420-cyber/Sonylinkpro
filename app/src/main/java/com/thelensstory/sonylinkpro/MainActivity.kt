@@ -12,6 +12,7 @@ import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -89,6 +90,21 @@ fun SonyLinkApp(vm: MainViewModel = viewModel(), onExitApp: () -> Unit = {}) {
     val connectionState by vm.connectionState.collectAsState()
     val liveFrame by vm.liveViewFrame.collectAsState()
     val aiTrackingState by vm.aiTrackingState.collectAsState()
+    val aiExportProgress by vm.aiExportProgress.collectAsState()
+    var pendingExportMode by remember { mutableStateOf(com.thelensstory.sonylinkpro.ai.TrackingAspectMode.SHORTS_9_16) }
+    val aiVideoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            vm.exportAiReframedVideo(uri, pendingExportMode)
+        }
+    }
+    LaunchedEffect(Unit) {
+        vm.onVoiceOpenFileTransfer = {
+            selectedTab = 2
+            if (connectionState is ConnectionState.Connected) {
+                vm.autoSwitchToFileTransferAndScan()
+            }
+        }
+    }
     val settings by vm.cameraSettings.collectAsState()
     val files by vm.files.collectAsState()
     val selectedHandles by vm.selectedHandles.collectAsState()
@@ -224,7 +240,12 @@ fun SonyLinkApp(vm: MainViewModel = viewModel(), onExitApp: () -> Unit = {}) {
                     onToggleAiPreviewStyle = { vm.toggleAiPreviewStyle() },
                     onToggleAiLensZoom = { vm.toggleAiLensZoom() },
                     onToggleAiFocusAssist = { vm.toggleAiFocusAssist() },
-                    onToggleAiRecording = { vm.toggleAiRecording() }
+                    onToggleAiRecording = { vm.toggleAiRecording() },
+                    aiExportProgress = aiExportProgress,
+                    onPickVideoForAiExport = { mode ->
+                        pendingExportMode = mode
+                        aiVideoPicker.launch("video/*")
+                    }
                 )
                 2 -> FileManagerScreen(
                     files = files,
@@ -237,7 +258,12 @@ fun SonyLinkApp(vm: MainViewModel = viewModel(), onExitApp: () -> Unit = {}) {
                     onSelectAll = { vm.selectAllInCategory(it) },
                     onClearSelection = { vm.clearSelection() },
                     onDownloadSelected = { vm.downloadSelectedFiles() },
-                    onRequestThumb = { vm.requestThumbnail(it) }
+                    onRequestThumb = { vm.requestThumbnail(it) },
+                    aiExportProgress = aiExportProgress,
+                    onPickVideoForAiExport = { mode ->
+                        pendingExportMode = mode
+                        aiVideoPicker.launch("video/*")
+                    }
                 )
             }
         }

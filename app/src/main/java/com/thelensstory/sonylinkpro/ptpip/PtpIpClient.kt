@@ -1466,6 +1466,15 @@ class PtpIpClient {
         val charBytes = ByteArray(numChars * 2)
         bb.get(charBytes)
         val fileName = String(charBytes, Charsets.UTF_16LE).trimEnd('\u0000')
+        var captureDateRaw = ""
+        if (bb.hasRemaining()) {
+            val dateChars = bb.get().toInt() and 0xFF
+            if (dateChars > 1 && bb.remaining() >= dateChars * 2) {
+                val dBytes = ByteArray(dateChars * 2)
+                bb.get(dBytes)
+                captureDateRaw = String(dBytes, Charsets.UTF_16LE).trimEnd('\u0000')
+            }
+        }
         val lower = fileName.lowercase()
         val category = when {
             lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> FileCategory.PHOTO_JPG
@@ -1478,7 +1487,8 @@ class PtpIpClient {
             fileName = fileName,
             sizeBytes = compressedSize,
             objectFormat = format,
-            category = category
+            category = category,
+            captureDateRaw = captureDateRaw
         )
     }
 

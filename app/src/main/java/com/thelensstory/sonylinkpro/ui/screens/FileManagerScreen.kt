@@ -37,6 +37,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.thelensstory.sonylinkpro.ai.TrackingAspectMode
+import com.thelensstory.sonylinkpro.model.AiExportProgress
 import com.thelensstory.sonylinkpro.model.CameraFile
 import com.thelensstory.sonylinkpro.model.FileCategory
 import com.thelensstory.sonylinkpro.model.TransferProgress
@@ -64,7 +66,9 @@ fun FileManagerScreen(
     onSelectAll: (FileCategory) -> Unit,
     onClearSelection: () -> Unit,
     onDownloadSelected: () -> Unit,
-    onRequestThumb: (Int) -> Unit
+    onRequestThumb: (Int) -> Unit,
+    aiExportProgress: AiExportProgress = AiExportProgress(),
+    onPickVideoForAiExport: (TrackingAspectMode) -> Unit = {}
 ) {
     // null = Modern Albums Home (All / Photos / Videos / RAW); non-null = 3-col Grid inside that album
     var openAlbum by remember { mutableStateOf<FileCategory?>(null) }
@@ -155,6 +159,18 @@ fun FileManagerScreen(
                         )
                     }
                 }
+                if (activeAlbum == null || activeAlbum == FileCategory.VIDEO_MP4) {
+                    TextButton(onClick = { onPickVideoForAiExport(TrackingAspectMode.SHORTS_9_16) }, enabled = !aiExportProgress.isExporting) {
+                        Text(
+                            text = if (aiExportProgress.isExporting) "${(aiExportProgress.progress * 100).toInt()}%" else "AI 9:16",
+                            color = Color(0xFF38BDF8),
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
                 IconButton(onClick = onRefresh) {
                     Icon(Icons.Default.Refresh, contentDescription = "Scan SD Card", tint = Color.White)
                 }
@@ -164,6 +180,23 @@ fun FileManagerScreen(
         // ============================================================
         // LIVE DOWNLOAD PROGRESS CARD
         // ============================================================
+        if (aiExportProgress.isExporting) {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF101824)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Text(aiExportProgress.stageLabel, fontSize = 12.sp, color = Color(0xFF38BDF8), fontWeight = FontWeight.Bold)
+                    LinearProgressIndicator(
+                        progress = { aiExportProgress.progress },
+                        modifier = Modifier.fillMaxWidth(),
+                        color = Color(0xFF00B8D4)
+                    )
+                }
+            }
+        }
+
         if (transferProgress.isTransferring) {
             Card(
                 colors = CardDefaults.cardColors(containerColor = CardDark),
@@ -426,33 +459,47 @@ fun FileManagerScreen(
                             )
                         }
 
-                        // Bottom bar: MP4/RAW badge + File size
-                        Row(
+                        // Bottom bar: Date & Time + MP4/RAW badge + File size
+                        Column(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .background(Color(0x99000000))
-                                .padding(horizontal = 4.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                                .background(Color(0xAA000000))
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
                         ) {
-                            val tag = when (file.category) {
-                                FileCategory.VIDEO_MP4 -> "MP4"
-                                FileCategory.RAW_ARW -> "RAW"
-                                else -> "JPG"
+                            if (file.formattedDateTime.isNotEmpty()) {
+                                Text(
+                                    text = file.formattedDateTime,
+                                    color = Color(0xFFFDE68A),
+                                    fontSize = 7.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                            Text(
-                                text = tag,
-                                color = if (file.category == FileCategory.VIDEO_MP4) SonyOrange else Color.White,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = file.formattedSize,
-                                color = Color(0xFFE5E7EB),
-                                fontSize = 9.sp,
-                                maxLines = 1
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val tag = when (file.category) {
+                                    FileCategory.VIDEO_MP4 -> "MP4"
+                                    FileCategory.RAW_ARW -> "RAW"
+                                    else -> "JPG"
+                                }
+                                Text(
+                                    text = tag,
+                                    color = if (file.category == FileCategory.VIDEO_MP4) SonyOrange else Color.White,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = file.formattedSize,
+                                    color = Color(0xFFE5E7EB),
+                                    fontSize = 9.sp,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }

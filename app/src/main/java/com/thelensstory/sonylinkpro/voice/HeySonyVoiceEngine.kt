@@ -40,6 +40,10 @@ sealed class VoiceCommand {
     data object StopVideo : VoiceCommand()
     data object ZoomIn : VoiceCommand()
     data object ZoomOut : VoiceCommand()
+    data object SetMovieMode : VoiceCommand()
+    data object SetSqMode : VoiceCommand()
+    data object SetPhotoMode : VoiceCommand()
+    data object OpenFileTransfer : VoiceCommand()
 }
 
 /**
@@ -93,6 +97,10 @@ class HeySonyVoiceEngine(
             "\"start video\", \"start recording\", \"start video recording\", \"record video\", " +
             "\"stop video\", \"stop recording\", \"stop video recording\", \"video off\", \"recording off\", \"stop\", " +
             "\"zoom in\", \"zoom out\", \"cancel\", " +
+            "\"set the camera to movie mode\", \"movie mode\", \"video mode\", \"switch to movie mode\", " +
+            "\"set the camera to s and q mode\", \"s and q mode\", \"slow and quick\", \"slow motion mode\", \"slow motion\", " +
+            "\"set the camera to photo mode\", \"photo mode\", \"manual mode\", \"still mode\", \"switch to photo mode\", " +
+            "\"set the camera to file transfer mode\", \"file transfer mode\", \"transfer mode\", \"file transfer\", " +
             "\"okay\", \"hello\", \"yes\", \"no\", \"um\", \"uh\", \"hmm\", \"the\", \"a\", \"[unk]\"]"
 
     fun startListening(continuous: Boolean = true) {
@@ -353,7 +361,20 @@ class HeySonyVoiceEngine(
     }
 
     private fun parseCommand(text: String): VoiceCommand? {
-        // Check STOP / OFF first so "stop video recording" or "video off" NEVER triggers StartVideo!
+        // Check mode switch commands first so "movie mode" or "file transfer mode" match accurately
+        if (text.contains("file transfer") || text.contains("transfer mode")) {
+            return VoiceCommand.OpenFileTransfer
+        }
+        if (text.contains("s and q") || text.contains("slow and quick") || text.contains("slow motion")) {
+            return VoiceCommand.SetSqMode
+        }
+        if (text.contains("movie mode") || text.contains("video mode")) {
+            return VoiceCommand.SetMovieMode
+        }
+        if (text.contains("photo mode") || text.contains("manual mode") || text.contains("still mode")) {
+            return VoiceCommand.SetPhotoMode
+        }
+        // Check STOP / OFF before StartVideo so "stop video recording" or "video off" NEVER triggers StartVideo!
         if (text.contains("stop") || text.contains("video off") || text.contains("recording off")) {
             return VoiceCommand.StopVideo
         }
@@ -404,6 +425,10 @@ class HeySonyVoiceEngine(
             VoiceCommand.StopVideo -> "Stopping video recording..."
             VoiceCommand.ZoomIn -> "Zooming in..."
             VoiceCommand.ZoomOut -> "Zooming out..."
+            VoiceCommand.SetMovieMode -> "Switching to Movie mode..."
+            VoiceCommand.SetSqMode -> "Switching to S&Q mode..."
+            VoiceCommand.SetPhotoMode -> "Switching to Photo mode..."
+            VoiceCommand.OpenFileTransfer -> "Opening File Transfer mode..."
         }
         _assistantPrompt.value = label
         _isWakeActive.value = true

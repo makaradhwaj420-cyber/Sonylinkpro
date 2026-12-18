@@ -48,6 +48,7 @@ import com.thelensstory.sonylinkpro.ai.AiSubjectTracker
 import com.thelensstory.sonylinkpro.ai.AiTrackingState
 import com.thelensstory.sonylinkpro.ai.TrackingAspectMode
 import com.thelensstory.sonylinkpro.ai.TrackingPreviewStyle
+import com.thelensstory.sonylinkpro.model.AiExportProgress
 import com.thelensstory.sonylinkpro.model.CameraSettings
 import com.thelensstory.sonylinkpro.ptpip.PtpIpClient
 import com.thelensstory.sonylinkpro.ui.MechanicalTickSound
@@ -117,7 +118,9 @@ fun LiveControlScreen(
     onToggleAiPreviewStyle: () -> Unit = {},
     onToggleAiLensZoom: () -> Unit = {},
     onToggleAiFocusAssist: () -> Unit = {},
-    onToggleAiRecording: () -> Unit = {}
+    onToggleAiRecording: () -> Unit = {},
+    aiExportProgress: AiExportProgress = AiExportProgress(),
+    onPickVideoForAiExport: (TrackingAspectMode) -> Unit = {}
 ) {
     // 0 = Full HUD + Grid, 1 = Full HUD (No Grid), 2 = Clean View
     var dispMode by remember { mutableIntStateOf(if (settings.showGrid) 0 else 1) }
@@ -769,23 +772,21 @@ fun LiveControlScreen(
                         )
                     }
 
-                    // Phone-side AI Reframed MP4 Recorder
-                    val mm = aiTrackingState.aiRecSeconds / 60
-                    val ss = aiTrackingState.aiRecSeconds % 60
+                    // Real HD/4K AI Auto-Reframe Exporter (Original Sony Audio!)
                     Box(
                         modifier = Modifier
-                            .weight(1.1f)
+                            .weight(1.15f)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(if (aiTrackingState.isAiRecording) RecRed else Color(0xFF7F1D1D))
-                            .clickable {
+                            .background(SonyOrange)
+                            .clickable(enabled = !aiExportProgress.isExporting) {
                                 tickSound.playTick()
-                                onToggleAiRecording()
+                                onPickVideoForAiExport(aiTrackingState.aspectMode)
                             }
                             .padding(vertical = 5.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            if (aiTrackingState.isAiRecording) "STOP %02d:%02d".format(mm, ss) else "● AI REC",
+                            if (aiExportProgress.isExporting) "${(aiExportProgress.progress * 100).toInt()}%" else "AI HD Export",
                             color = Color.White,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.ExtraBold

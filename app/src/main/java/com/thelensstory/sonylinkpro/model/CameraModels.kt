@@ -1,6 +1,8 @@
 package com.thelensstory.sonylinkpro.model
 
 import android.graphics.Bitmap
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 enum class CameraMode(val label: String) {
     REMOTE_SHOOT("Live Control & AI"),
@@ -20,6 +22,7 @@ data class CameraFile(
     val sizeBytes: Long,
     val objectFormat: Int,
     val category: FileCategory,
+    val captureDateRaw: String = "",
     val thumbnail: Bitmap? = null,
     val isDownloaded: Boolean = false
 ) {
@@ -29,6 +32,20 @@ data class CameraFile(
             sizeBytes >= 1024L * 1024L -> String.format("%.1f MB", sizeBytes / (1024.0 * 1024.0))
             sizeBytes >= 1024L -> String.format("%.0f KB", sizeBytes / 1024.0)
             else -> "$sizeBytes B"
+        }
+
+    /**
+     * Converts PTP/IP ISO-like date string ("20261218T194512") into compact "18 Dec • 7:45 PM".
+     */
+    val formattedDateTime: String
+        get() {
+            val clean = captureDateRaw.trim()
+            if (clean.length < 15 || !clean.contains("T")) return ""
+            return runCatching {
+                val parser = SimpleDateFormat("yyyyMMdd'T'HHmmss", Locale.US)
+                val date = parser.parse(clean.substring(0, 15)) ?: return ""
+                SimpleDateFormat("dd MMM • h:mm a", Locale.US).format(date)
+            }.getOrDefault("")
         }
 }
 
@@ -72,4 +89,10 @@ data class TransferProgress(
     val completedCount: Int = 0,
     val totalCount: Int = 0,
     val currentFileProgress: Float = 0f
+)
+
+data class AiExportProgress(
+    val isExporting: Boolean = false,
+    val stageLabel: String = "",
+    val progress: Float = 0f
 )

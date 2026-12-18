@@ -4,7 +4,9 @@ import android.app.Application
 import android.graphics.Bitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import android.net.Uri
 import com.thelensstory.sonylinkpro.ai.AiReframeRecorder
+import com.thelensstory.sonylinkpro.ai.AiVideoExporter
 import com.thelensstory.sonylinkpro.ai.AiSubjectTracker
 import com.thelensstory.sonylinkpro.ai.AiTrackingState
 import com.thelensstory.sonylinkpro.ai.TrackingAspectMode
@@ -34,6 +36,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val voiceEngine = HeySonyVoiceEngine(application) { cmd -> handleVoiceCommand(cmd) }
 
     private val aiReframeRecorder = AiReframeRecorder(application)
+    private val aiVideoExporter = AiVideoExporter(application)
+    private val _aiExportProgress = MutableStateFlow(AiExportProgress())
+    val aiExportProgress: StateFlow<AiExportProgress> = _aiExportProgress
+    var onVoiceOpenFileTransfer: (() -> Unit)? = null
     val aiTracker = AiSubjectTracker(
         onLensZoomCommand = { speed -> setZoomSpeed(speed) },
         onAutoFocusAssist = {
@@ -664,6 +670,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             VoiceCommand.StopVideo -> if (_cameraSettings.value.isRecording) toggleVideoRecording()
             VoiceCommand.ZoomIn -> pulseZoom(6, 650L)
             VoiceCommand.ZoomOut -> pulseZoom(-6, 650L)
+            VoiceCommand.SetMovieMode -> changeShootingMode("Movie", PtpIpClient.MODE_MOVIE_M)
+            VoiceCommand.SetSqMode -> changeShootingMode("S&Q", PtpIpClient.MODE_SQ)
+            VoiceCommand.SetPhotoMode -> changeShootingMode("M", PtpIpClient.MODE_M)
+            VoiceCommand.OpenFileTransfer -> {
+                viewModelScope.launch(Dispatchers.Main) {
+                    onVoiceOpenFileTransfer?.invoke()
+                }
+            }
+        }
+    }
+
+    fun exportAiReframedVideo(uri: Uri, aspectMode: TrackingAspectMode = aiTracker.state.value.aspectMode) {
+        if (_aiExportProgress.value.isExporting) return
+        viewModelScope.launch {
+            _aiExportProgress.value = AiExportProgress(true, "Starting HD AI Reframe...", 0.02f)
+            val res = aiVideoExporter.exportReframedVideo(uri, aspectMode) { stage, pct ->
+                _aiExportProgress.value = AiExportProgress(true, stage, pct)
+            }
+            _aiExportProgress.value = AiExportProgress(false, "", 0f)
+            res.fold(
+                onSuccess = { name -> _statusBanner.value = "HD AI Video saved (Original Audio!): $name" },
+                onFailure = { e -> _statusBanner.value = "AI Export error: ${e.message}" }
+            )
         }
     }
 
@@ -756,6 +785,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         TransferKeepAliveService.stop(getApplication())
         stopAiTrackingAndRecorder()
         aiTracker.release()
+        aiVideoExporter.release()
         voiceEngine.stopListening()
         ptpClient.cameraNetwork = null
         wifiManager.releaseNetwork()
