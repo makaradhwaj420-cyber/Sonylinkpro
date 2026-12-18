@@ -4,6 +4,10 @@ import android.app.Application
 import android.graphics.Bitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.thelensstory.sonylinkpro.ai.AiReframeRecorder
+import com.thelensstory.sonylinkpro.ai.AiSubjectTracker
+import com.thelensstory.sonylinkpro.ai.AiTrackingState
+import com.thelensstory.sonylinkpro.ai.TrackingAspectMode
 import com.thelensstory.sonylinkpro.model.*
 import com.thelensstory.sonylinkpro.ptpip.PtpIpClient
 import com.thelensstory.sonylinkpro.service.TransferKeepAliveService
@@ -28,6 +32,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val mediaSaver = MediaSaver(application)
 
     val voiceEngine = HeySonyVoiceEngine(application) { cmd -> handleVoiceCommand(cmd) }
+
+    private val aiReframeRecorder = AiReframeRecorder(application)
+    val aiTracker = AiSubjectTracker(
+        onLensZoomCommand = { speed -> setZoomSpeed(speed) },
+        onAutoFocusAssist = {
+            if (!_cameraSettings.value.isCapturing) {
+                viewModelScope.launch {
+                    ptpClient.triggerControlButton(PtpIpClient.CTRL_AF_ON, holdMs = 120L)
+                }
+            }
+        }
+    )
+    val aiTrackingState: StateFlow<AiTrackingState> = aiTracker.state
 
     private val _connectionState = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
     val connectionState: StateFlow<ConnectionState> = _connectionState
@@ -111,6 +128,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun autoSwitchToFileTransferAndScan() {
         ptpClient.cancelScanRequested = true
         scanJob?.cancel()
+        stopAiTrackingAndRecorder()
         scanJob = viewModelScope.launch {
             liveViewJob?.cancel()
             _statusBanner.value = "Switching camera to Wireless File Transfer mode..."
@@ -154,6 +172,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun disconnect() {
+        stopAiTrackingAndRecorder()
         liveViewJob?.cancel()
         viewModelScope.launch {
             TransferKeepAliveService.stop(getApplication())
@@ -174,6 +193,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val lv = ptpClient.fetchLiveViewFrame()
                     if (lv.bitmap != null) {
                         _liveViewFrame.value = lv.bitmap
+                        val trackState = aiTracker.state.value
+                        if (trackState.enabled) {
+                            aiTracker.processLiveFrame(lv.bitmap)
+                            if (aiReframeRecorder.isRecording) {
+                                aiReframeRecorder.encodeFrame(lv.bitmap, trackState.cropRectNorm)
+                                val sec = aiReframeRecorder.elapsedSeconds()
+                                if (sec != trackState.aiRecSeconds) {
+                                    aiTracker.updateRecordingStatus(true, sec)
+                                }
+                            }
+                        }
                     }
                     _cameraSettings.value = _cameraSettings.value.copy(liveViewDebug = lv.statusInfo)
 
@@ -637,6 +667,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+
+    fun toggleAiTracking() {
+        val next = !aiTracker.state.value.enabled
+        if (!next) {
+            stopAiTrackingAndRecorder()
+            _statusBanner.value = "AI Subject Tracking OFF"
+        } else {
+            aiTracker.setEnabled(true)
+            val modeName = aiTracker.state.value.aspectMode.shortLabel
+            _statusBanner.value = "AI Tracking ON ($modeName)"
+        }
+    }
+
+    fun setAiAspectMode(mode: TrackingAspectMode) {
+        if (aiReframeRecorder.isRecording) {
+            _statusBanner.value = "Stop AI REC before switching Shorts / Long aspect"
+            return
+        }
+        aiTracker.setAspectMode(mode)
+        _statusBanner.value = "AI Frame: ${mode.shortLabel}"
+    }
+
+    fun toggleAiPreviewStyle() {
+        aiTracker.togglePreviewStyle()
+    }
+
+    fun toggleAiLensZoom() {
+        aiTracker.toggleLensAutoZoom()
+        val on = aiTracker.state.value.lensAutoZoomEnabled
+        _statusBanner.value = if (on) "Lens Auto-Zoom ON (Sony Power Zoom)" else "Lens Auto-Zoom OFF (Digital Crop Only)"
+    }
+
+    fun toggleAiFocusAssist() {
+        aiTracker.toggleAutoFocusAssist()
+    }
+
+    fun toggleAiRecording() {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (aiReframeRecorder.isRecording) {
+                val res = aiReframeRecorder.stopAndSaveToGallery()
+                aiTracker.updateRecordingStatus(false, 0)
+                res.fold(
+                    onSuccess = { name -> _statusBanner.value = "Saved AI video to Gallery: $name" },
+                    onFailure = { e -> _statusBanner.value = "AI REC error: ${e.message}" }
+                )
+            } else {
+                if (!aiTracker.state.value.enabled) {
+                    aiTracker.setEnabled(true)
+                }
+                val mode = aiTracker.state.value.aspectMode
+                val res = aiReframeRecorder.start(mode)
+                res.fold(
+                    onSuccess = {
+                        aiTracker.updateRecordingStatus(true, 0)
+                        _statusBanner.value = "AI REC started (${mode.shortLabel}) — saving to Gallery"
+                    },
+                    onFailure = { e ->
+                        aiTracker.updateRecordingStatus(false, 0)
+                        _statusBanner.value = "Could not start AI REC: ${e.message}"
+                    }
+                )
+            }
+        }
+    }
+
+    fun stopAiTrackingAndRecorder() {
+        if (aiReframeRecorder.isRecording) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val res = aiReframeRecorder.stopAndSaveToGallery()
+                aiTracker.updateRecordingStatus(false, 0)
+                res.onSuccess { name -> _statusBanner.value = "Saved AI video: $name" }
+            }
+        }
+        if (aiTracker.state.value.enabled) {
+            aiTracker.setEnabled(false)
+        } else {
+            aiTracker.stopLensZoomImmediately()
+        }
+    }
+
     fun clearBanner() {
         _statusBanner.value = null
     }
@@ -644,6 +754,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         TransferKeepAliveService.stop(getApplication())
+        stopAiTrackingAndRecorder()
+        aiTracker.release()
         voiceEngine.stopListening()
         ptpClient.cameraNetwork = null
         wifiManager.releaseNetwork()

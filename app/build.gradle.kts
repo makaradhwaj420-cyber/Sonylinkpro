@@ -11,8 +11,8 @@ android {
         applicationId = "com.thelensstory.sonylinkpro"
         minSdk = 26
         targetSdk = 34
-        versionCode = 21
-        versionName = "21.0.0"
+        versionCode = 22
+        versionName = "22.0.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -74,4 +74,7 @@ dependencies {
 
     // 100% Offline On-Device Voice AI ("Hey Sony") - zero internet needed!
     implementation("com.alphacephei:vosk-android:0.3.75")
+
+    // 100% Offline On-Device AI Subject Tracking (bundled ML Kit Face Detection)
+    implementation("com.google.mlkit:face-detection:16.1.7")
 }

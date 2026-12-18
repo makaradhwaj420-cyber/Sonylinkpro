@@ -31,6 +31,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -42,6 +44,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.thelensstory.sonylinkpro.ai.AiSubjectTracker
+import com.thelensstory.sonylinkpro.ai.AiTrackingState
+import com.thelensstory.sonylinkpro.ai.TrackingAspectMode
+import com.thelensstory.sonylinkpro.ai.TrackingPreviewStyle
 import com.thelensstory.sonylinkpro.model.CameraSettings
 import com.thelensstory.sonylinkpro.ptpip.PtpIpClient
 import com.thelensstory.sonylinkpro.ui.MechanicalTickSound
@@ -104,7 +110,14 @@ fun LiveControlScreen(
     onTriggerProAction: (String, Int) -> Unit,
     onZoomSpeed: (Int) -> Unit,
     onPulseZoom: (Int, Long) -> Unit,
-    onToggleVoice: () -> Unit
+    onToggleVoice: () -> Unit,
+    aiTrackingState: AiTrackingState = AiTrackingState(),
+    onToggleAiTracking: () -> Unit = {},
+    onSetAiAspectMode: (TrackingAspectMode) -> Unit = {},
+    onToggleAiPreviewStyle: () -> Unit = {},
+    onToggleAiLensZoom: () -> Unit = {},
+    onToggleAiFocusAssist: () -> Unit = {},
+    onToggleAiRecording: () -> Unit = {}
 ) {
     // 0 = Full HUD + Grid, 1 = Full HUD (No Grid), 2 = Clean View
     var dispMode by remember { mutableIntStateOf(if (settings.showGrid) 0 else 1) }
@@ -235,14 +248,80 @@ fun LiveControlScreen(
             contentAlignment = Alignment.Center
         ) {
             if (liveFrame != null) {
+                val showCropped = aiTrackingState.enabled && aiTrackingState.previewStyle == TrackingPreviewStyle.REFRAMED
+                val displayBitmap = remember(liveFrame, showCropped, aiTrackingState.cropRectNorm) {
+                    if (showCropped) AiSubjectTracker.cropBitmap(liveFrame, aiTrackingState.cropRectNorm)
+                    else liveFrame
+                }
                 Image(
-                    bitmap = liveFrame.asImageBitmap(),
+                    bitmap = displayBitmap.asImageBitmap(),
                     contentDescription = "Sony Live View",
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer { rotationZ = liveRotation.toFloat() },
                     contentScale = ContentScale.Fit
                 )
+
+                // Director Overlay: shows live AI Face-Lock box + moving 9:16 / 16:9 Auto-Crop frame
+                if (aiTrackingState.enabled && aiTrackingState.previewStyle == TrackingPreviewStyle.DIRECTOR) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { rotationZ = liveRotation.toFloat() }
+                    ) {
+                        val imgW = liveFrame.width.toFloat().coerceAtLeast(1f)
+                        val imgH = liveFrame.height.toFloat().coerceAtLeast(1f)
+                        val scale = minOf(size.width / imgW, size.height / imgH)
+                        val drawW = imgW * scale
+                        val drawH = imgH * scale
+                        val offX = (size.width - drawW) * 0.5f
+                        val offY = (size.height - drawH) * 0.5f
+
+                        val crop = aiTrackingState.cropRectNorm
+                        val cLeft = offX + crop.left * drawW
+                        val cTop = offY + crop.top * drawH
+                        val cRight = offX + crop.right * drawW
+                        val cBottom = offY + crop.bottom * drawH
+                        val cW = (cRight - cLeft).coerceAtLeast(2f)
+                        val cH = (cBottom - cTop).coerceAtLeast(2f)
+
+                        // Dimmed mask outside the auto-reframe window
+                        val maskColor = Color(0x88000000)
+                        drawRect(maskColor, Offset(offX, offY), Size(drawW, (cTop - offY).coerceAtLeast(0f)))
+                        drawRect(maskColor, Offset(offX, cBottom), Size(drawW, (offY + drawH - cBottom).coerceAtLeast(0f)))
+                        drawRect(maskColor, Offset(offX, cTop), Size((cLeft - offX).coerceAtLeast(0f), cH))
+                        drawRect(maskColor, Offset(cRight, cTop), Size((offX + drawW - cRight).coerceAtLeast(0f), cH))
+
+                        // Glowing Cyan Auto-Crop Frame
+                        val frameColor = Color(0xFF00E5FF)
+                        drawRect(
+                            color = frameColor,
+                            topLeft = Offset(cLeft, cTop),
+                            size = Size(cW, cH),
+                            style = Stroke(width = 3f)
+                        )
+                        // Center crosshair inside crop frame
+                        val midX = cLeft + cW * 0.5f
+                        val midY = cTop + cH * 0.5f
+                        drawLine(Color(0x8800E5FF), Offset(midX - 10f, midY), Offset(midX + 10f, midY), 1.5f)
+                        drawLine(Color(0x8800E5FF), Offset(midX, midY - 10f), Offset(midX, midY + 10f), 1.5f)
+
+                        // Glowing Green AI Face-Lock Box
+                        val face = aiTrackingState.faceBoxNorm
+                        if (face != null) {
+                            val fLeft = offX + face.left * drawW
+                            val fTop = offY + face.top * drawH
+                            val fW = ((face.right - face.left) * drawW).coerceAtLeast(2f)
+                            val fH = ((face.bottom - face.top) * drawH).coerceAtLeast(2f)
+                            drawRect(
+                                color = Color(0xFF22C55E),
+                                topLeft = Offset(fLeft, fTop),
+                                size = Size(fW, fH),
+                                style = Stroke(width = 3.5f)
+                            )
+                        }
+                    }
+                }
             } else {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text("Waiting for Sony camera Live View...", color = Color(0xFF9CA3AF), fontSize = 13.sp)
@@ -315,7 +394,26 @@ fun LiveControlScreen(
                         Icon(Icons.Default.Wifi, contentDescription = "Wi-Fi", tint = Color(0xFF22C55E), modifier = Modifier.size(13.dp))
                     }
 
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        // 1-Tap AI Auto-Track Toggle
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(if (aiTrackingState.enabled) Color(0xFF00B8D4) else Color(0xFF2A303D))
+                                .clickable {
+                                    tickSound.playTick()
+                                    onToggleAiTracking()
+                                }
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = if (aiTrackingState.enabled) "AI ON" else "AI TRACK",
+                                color = if (aiTrackingState.enabled) Color.Black else Color.White,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+
                         // Rotate Live View Button (0 -> 90 -> 180 -> 270)
                         Box(
                             modifier = Modifier
@@ -541,8 +639,204 @@ fun LiveControlScreen(
                 }
             }
 
+            if (aiTrackingState.enabled) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 8.dp, top = if (dispMode == 2) 8.dp else 34.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xCC0B0F17))
+                        .border(
+                            1.dp,
+                            if (aiTrackingState.subjectLocked) Color(0xFF22C55E) else Color(0xFF00E5FF),
+                            RoundedCornerShape(6.dp)
+                        )
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(if (aiTrackingState.subjectLocked) Color(0xFF22C55E) else SonyYellow)
+                    )
+                    Text(
+                        text = "${aiTrackingState.aspectMode.shortLabel} • ${aiTrackingState.statusLabel}",
+                        color = Color.White,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (aiTrackingState.isAiRecording) {
+                        val mm = aiTrackingState.aiRecSeconds / 60
+                        val ss = aiTrackingState.aiRecSeconds % 60
+                        Text(
+                            text = "● %02d:%02d".format(mm, ss),
+                            color = RecRed,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+
             if (settings.isCapturing) {
                 CircularProgressIndicator(color = SonyOrange)
+            }
+        }
+
+        // ============================================================
+        // 1B. AI AUTO-TRACK & AUTO-REFRAME BAR (SHORTS 9:16 & LONG 16:9)
+        // ============================================================
+        if (aiTrackingState.enabled && !showFnOverlay) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF101824))
+                    .border(1.dp, Color(0xFF00B8D4), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Shorts 9:16 pill
+                    val isShorts = aiTrackingState.aspectMode == TrackingAspectMode.SHORTS_9_16
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isShorts) Color(0xFF00B8D4) else Color(0xFF1F2937))
+                            .clickable {
+                                tickSound.playTick()
+                                onSetAiAspectMode(TrackingAspectMode.SHORTS_9_16)
+                            }
+                            .padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "Shorts 9:16",
+                            color = if (isShorts) Color.Black else Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+
+                    // Long 16:9 pill
+                    val isLong = aiTrackingState.aspectMode == TrackingAspectMode.LONG_16_9
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (isLong) Color(0xFF00B8D4) else Color(0xFF1F2937))
+                            .clickable {
+                                tickSound.playTick()
+                                onSetAiAspectMode(TrackingAspectMode.LONG_16_9)
+                            }
+                            .padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            "Long 16:9",
+                            color = if (isLong) Color.Black else Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+
+                    // Reframed / Director View Toggle
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xFF1F2937))
+                            .border(1.dp, Color(0xFF374151), RoundedCornerShape(6.dp))
+                            .clickable {
+                                tickSound.playTick()
+                                onToggleAiPreviewStyle()
+                            }
+                            .padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            aiTrackingState.previewStyle.shortLabel,
+                            color = Color(0xFF38BDF8),
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    // Phone-side AI Reframed MP4 Recorder
+                    val mm = aiTrackingState.aiRecSeconds / 60
+                    val ss = aiTrackingState.aiRecSeconds % 60
+                    Box(
+                        modifier = Modifier
+                            .weight(1.1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (aiTrackingState.isAiRecording) RecRed else Color(0xFF7F1D1D))
+                            .clickable {
+                                tickSound.playTick()
+                                onToggleAiRecording()
+                            }
+                            .padding(vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            if (aiTrackingState.isAiRecording) "STOP %02d:%02d".format(mm, ss) else "● AI REC",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (aiTrackingState.lensAutoZoomEnabled) Color(0xFF14532D) else Color(0xFF1F2937))
+                            .clickable {
+                                tickSound.playTick()
+                                onToggleAiLensZoom()
+                            }
+                            .padding(vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            if (aiTrackingState.lensAutoZoomEnabled) "Lens Auto-Zoom: ON" else "Lens Auto-Zoom: OFF",
+                            color = if (aiTrackingState.lensAutoZoomEnabled) Color(0xFF4ADE80) else Color(0xFF9CA3AF),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(if (aiTrackingState.autoFocusAssistEnabled) Color(0xFF14532D) else Color(0xFF1F2937))
+                            .clickable {
+                                tickSound.playTick()
+                                onToggleAiFocusAssist()
+                            }
+                            .padding(vertical = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            if (aiTrackingState.autoFocusAssistEnabled) "AF-ON Assist: ON" else "AF-ON Assist: OFF",
+                            color = if (aiTrackingState.autoFocusAssistEnabled) Color(0xFF4ADE80) else Color(0xFF9CA3AF),
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
 

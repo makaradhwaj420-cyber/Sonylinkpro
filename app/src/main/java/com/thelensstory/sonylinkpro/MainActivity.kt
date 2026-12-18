@@ -88,6 +88,7 @@ fun SonyLinkApp(vm: MainViewModel = viewModel(), onExitApp: () -> Unit = {}) {
 
     val connectionState by vm.connectionState.collectAsState()
     val liveFrame by vm.liveViewFrame.collectAsState()
+    val aiTrackingState by vm.aiTrackingState.collectAsState()
     val settings by vm.cameraSettings.collectAsState()
     val files by vm.files.collectAsState()
     val selectedHandles by vm.selectedHandles.collectAsState()
@@ -108,8 +109,9 @@ fun SonyLinkApp(vm: MainViewModel = viewModel(), onExitApp: () -> Unit = {}) {
 
     // Auto-OFF Hey Sony Mic when user switches to Connect or File Transfer tab
     LaunchedEffect(selectedTab) {
-        if (selectedTab != 1 && vm.voiceEngine.isListening.value) {
-            vm.voiceEngine.stopListening()
+        if (selectedTab != 1) {
+            if (vm.voiceEngine.isListening.value) vm.voiceEngine.stopListening()
+            vm.aiTracker.stopLensZoomImmediately()
         }
     }
 
@@ -121,6 +123,7 @@ fun SonyLinkApp(vm: MainViewModel = viewModel(), onExitApp: () -> Unit = {}) {
                 if (vm.voiceEngine.isListening.value) {
                     vm.voiceEngine.stopListening()
                 }
+                vm.aiTracker.stopLensZoomImmediately()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -214,7 +217,14 @@ fun SonyLinkApp(vm: MainViewModel = viewModel(), onExitApp: () -> Unit = {}) {
                     onToggleVoice = {
                         if (isVoiceListening) vm.voiceEngine.stopListening()
                         else vm.voiceEngine.startListening(continuous = true)
-                    }
+                    },
+                    aiTrackingState = aiTrackingState,
+                    onToggleAiTracking = { vm.toggleAiTracking() },
+                    onSetAiAspectMode = { vm.setAiAspectMode(it) },
+                    onToggleAiPreviewStyle = { vm.toggleAiPreviewStyle() },
+                    onToggleAiLensZoom = { vm.toggleAiLensZoom() },
+                    onToggleAiFocusAssist = { vm.toggleAiFocusAssist() },
+                    onToggleAiRecording = { vm.toggleAiRecording() }
                 )
                 2 -> FileManagerScreen(
                     files = files,
